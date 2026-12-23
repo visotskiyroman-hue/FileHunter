@@ -18,10 +18,12 @@ from datetime import datetime, timedelta
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
 import audio_tags
+import catalog
 import core
 import preview
+import settings
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_TITLE = "FileHunter %s — поиск и сортировка файлов" % APP_VERSION
 
 DATE_FMT = "%d.%m.%Y"
@@ -91,9 +93,10 @@ class App(tk.Tk):
         self.q: "queue.Queue" = queue.Queue()
         self._action_buttons: list = []
         self._exec_params = None
+        self._settings = settings.SettingsStore()
 
         # --- переменные интерфейса ----------------------------------------
-        self.folder_var = tk.StringVar()
+        self.folder_var = tk.StringVar(value=self._settings.get("search_folder", ""))
         self.recursive_var = tk.BooleanVar(value=True)
         self.name_var = tk.StringVar()
         self.type_var = tk.StringVar(value="Все файлы")
@@ -102,13 +105,13 @@ class App(tk.Tk):
         self.date_from_var = tk.StringVar()
         self.date_to_var = tk.StringVar()
         self.sort_source_var = tk.StringVar(value="all")
-        self.dest_var = tk.StringVar()
+        self.dest_var = tk.StringVar(value=self._settings.get("dest_folder", ""))
         self.in_place_var = tk.BooleanVar(value=False)
         self.template_var = tk.StringVar()
         self.mode_var = tk.StringVar(value="move")
         self.policy_var = tk.StringVar(value=core.POLICY_TITLES[0][1])
         self.sort_field_var = tk.StringVar(value=FIELD_TITLES[0])
-        self.dup_folder_var = tk.StringVar()
+        self.dup_folder_var = tk.StringVar(value=self._settings.get("dup_folder", ""))
         self.dup_recursive_var = tk.BooleanVar(value=True)
         self.dup_type_var = tk.StringVar(value="Все файлы")
         self.dup_mode_var = tk.StringVar(value="hash")
@@ -119,6 +122,9 @@ class App(tk.Tk):
         self.keyword_var = tk.StringVar()
         self.only_matches_var = tk.BooleanVar(value=False)
         self.preview_var = tk.BooleanVar(value=True)
+        self.dup_preview_var = tk.BooleanVar(value=True)
+        self._preview_source = ""
+        self._dup_preview_photo = None
 
         self._setup_style()
         self._build_ui()
@@ -222,7 +228,7 @@ class App(tk.Tk):
         elif kind == "select_dups_done":
             self._on_select_dups_done(msg[1], msg[2], msg[3], msg[4])
         elif kind == "preview_done":
-            self._on_preview_done(msg[1], msg[2], msg[3], msg[4])
+            self._on_preview_done(msg[1], msg[2], msg[3], msg[4], msg[5])
         elif kind == "delete_done":
             self._on_delete_done(msg[1], msg[2])
         elif kind == "favorites_done":
@@ -440,6 +446,12 @@ class App(tk.Tk):
         b = ttk.Button(row, text="Экспорт списка…", command=self.export_search_results)
         b.pack(side="left", padx=6)
         self._action_buttons.append(b)
+        b = ttk.Button(row, text="Каталог…", command=self.export_catalog)
+        b.pack(side="left")
+        self._action_buttons.append(b)
+        b = ttk.Button(row, text="Сравнить каталоги…", command=self.compare_catalogs)
+        b.pack(side="left", padx=6)
+        self._action_buttons.append(b)
         self.btn_show_rows = ttk.Button(row, text="Показать все строки",
                                         command=self._show_all_rows, state="disabled")
         self.btn_show_rows.pack(side="left")
@@ -483,6 +495,33 @@ class App(tk.Tk):
             parent, text="Фото, PDF, документы, видео и текст",
             anchor="w", justify="left", wraplength=310, foreground="#444")
         self.preview_info.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+
+    def _build_dup_preview_panel(self, parent) -> None:
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(0, weight=1)
+        self.dup_preview_image = ttk.Label(
+            parent, text="Выберите дубликат в таблице,\nчтобы увидеть превью.",
+            anchor="center", justify="center", wraplength=300)
+        self.dup_preview_image.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        self.dup_preview_text_frame = ttk.Frame(parent)
+        self.dup_preview_text_frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        self.dup_preview_text_frame.grid_remove()
+        self.dup_preview_text = tk.Text(
+            self.dup_preview_text_frame, wrap="word", height=10, width=30,
+            state="disabled", borderwidth=1, relief="solid",
+            background="#ffffff", foreground="#222222",
+            font=tkfont.nametofont("TkFixedFont"))
+        self.dup_preview_text.grid(row=0, column=0, sticky="nsew")
+        preview_sb = ttk.Scrollbar(self.dup_preview_text_frame, orient="vertical",
+                                   command=self.dup_preview_text.yview)
+        preview_sb.grid(row=0, column=1, sticky="ns")
+        self.dup_preview_text.configure(yscrollcommand=preview_sb.set)
+        self.dup_preview_text_frame.rowconfigure(0, weight=1)
+        self.dup_preview_text_frame.columnconfigure(0, weight=1)
+        self.dup_preview_info = ttk.Label(
+            parent, text="Фото, PDF, документы, видео и текст",
+            anchor="w", justify="left", wraplength=310, foreground="#444")
+        self.dup_preview_info.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
 
     def _build_duplicates_tab(self) -> None:
         tab = self.tab_dups
@@ -545,15 +584,24 @@ class App(tk.Tk):
                                        command=self._goto_sort_duplicates)
         self.btn_dup_sort.pack(side="left", padx=6)
         self._action_buttons.append(self.btn_dup_sort)
-        ttk.Label(row, text="Двойной клик — показать файл в проводнике",
-                  foreground="#666").pack(side="right")
+        ttk.Checkbutton(row, text="Превью", variable=self.dup_preview_var,
+                        command=self._toggle_dup_preview).pack(side="right")
 
         lf = ttk.LabelFrame(tab, text="Найденные дубликаты")
         lf.pack(fill="both", expand=True, padx=6, pady=2)
         self.dup_summary = ttk.Label(lf, text="Дубликаты ещё не искались", foreground="#444")
         self.dup_summary.pack(fill="x", padx=8, pady=(4, 0))
-        wrap = ttk.Frame(lf)
-        wrap.pack(fill="both", expand=True, padx=8, pady=4)
+        body = ttk.Frame(lf)
+        body.pack(fill="both", expand=True, padx=8, pady=4)
+        self.dup_preview_panel = ttk.LabelFrame(body, text="Превью")
+        self.dup_preview_panel.pack(side="right", fill="y", padx=(6, 0))
+        self.dup_preview_panel.configure(width=340)
+        self.dup_preview_panel.pack_propagate(False)
+        self.dup_preview_panel.grid_propagate(False)
+        self._build_dup_preview_panel(self.dup_preview_panel)
+        wrap = ttk.Frame(body)
+        wrap.pack(side="left", fill="both", expand=True)
+        self.dup_wrap = wrap
         columns = [("group", "Группа", 65, "center"), ("copies", "Копий", 55, "center"),
                    ("name", "Имя файла", 260, "w"), ("size", "Размер", 90, "e"),
                    ("mtime", "Изменён", 135, "center"), ("folder", "Папка", 390, "w"),
@@ -932,6 +980,110 @@ class App(tk.Tk):
         messagebox.showinfo(APP_TITLE, "Экспортировано файлов: %d%s\n\n%s"
                             % (count, suffix, path))
 
+    def export_catalog(self) -> None:
+        if not self.filtered_files:
+            messagebox.showinfo(APP_TITLE, "Нет файлов для каталога — сначала выполните поиск "
+                                           "или измените фильтры.")
+            return
+        folder = self.folder_var.get().strip().strip('"')
+        title = os.path.basename(folder.rstrip("\\/")) or "Каталог"
+        initial_dir = self._settings.get("catalog_dir", "") or folder or None
+        initial = "Каталог_%s_%s.xlsx" % (
+            catalog.safe_filename(title), datetime.now().strftime("%Y-%m-%d"))
+        path = filedialog.asksaveasfilename(
+            title="Сохранить каталог",
+            defaultextension=".xlsx",
+            initialdir=initial_dir,
+            initialfile=initial,
+            filetypes=[("Каталог Excel", "*.xlsx"), ("CSV", "*.csv")])
+        if not path:
+            return
+        include_paths = False
+        if not self.selftest:
+            include_paths = messagebox.askyesno(
+                APP_TITLE,
+                "Добавить в каталог полные пути этого компьютера?\n\n"
+                "Обычно они не нужны: каталог и так открывается в Excel, "
+                "а сравнение идёт по имени и размеру.\n\n"
+                "«Нет» — сохранить переносимый каталог без локальных путей.")
+        items = catalog.items_from_files(self.filtered_files, folder or None)
+        book = catalog.Catalog(
+            title=title, items=items,
+            source=os.path.basename(folder.rstrip("\\/")) if folder else "")
+        try:
+            count = catalog.write_catalog(book, path, include_paths=include_paths)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(APP_TITLE, "Не удалось сохранить каталог:\n%s" % exc)
+            return
+        self._settings.set("catalog_dir", os.path.dirname(path))
+        self._set_status("Каталог сохранён: %d файлов → %s" % (count, path))
+        messagebox.showinfo(APP_TITLE,
+                            "Каталог сохранён: %d файлов\n\n%s\n\n"
+                            "Файл открывается в Excel. Его можно сравнить позже "
+                            "кнопкой «Сравнить каталоги…»." % (count, path))
+
+    def compare_catalogs(self) -> None:
+        folder = self.folder_var.get().strip().strip('"')
+        initial_dir = self._settings.get("catalog_dir", "") or folder or None
+        left_path = filedialog.askopenfilename(
+            title="Первый каталог",
+            initialdir=initial_dir,
+            filetypes=[("Каталог", "*.xlsx *.csv *.txt"), ("Все файлы", "*.*")])
+        if not left_path:
+            return
+        right_path = filedialog.askopenfilename(
+            title="Второй каталог — с чем сравнить",
+            initialdir=os.path.dirname(left_path),
+            filetypes=[("Каталог", "*.xlsx *.csv *.txt"), ("Все файлы", "*.*")])
+        if not right_path:
+            return
+        try:
+            left = catalog.read_catalog(left_path)
+            right = catalog.read_catalog(right_path)
+            diff = catalog.compare_catalogs(left, right)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(APP_TITLE, "Не удалось сравнить каталоги:\n%s" % exc)
+            return
+        self._settings.set("catalog_dir", os.path.dirname(left_path))
+        self._show_catalog_diff(diff, left_path, right_path)
+
+    def _show_catalog_diff(self, diff, left_path: str, right_path: str) -> None:
+        counts = {status: len(diff.of(status)) for status in catalog.STATUS_TITLES}
+        lines = [
+            "«%s» и «%s»" % (diff.left_title, diff.right_title),
+            "",
+            "Совпадает: %d" % counts[catalog.STATUS_SAME],
+            "Только в первом: %d" % counts[catalog.STATUS_LEFT],
+            "Только во втором: %d" % counts[catalog.STATUS_RIGHT],
+            "Имя совпадает, размер отличается: %d" % counts[catalog.STATUS_DIFFERENT],
+            "",
+            "Сравнение по имени и размеру. Папки указаны справочно.",
+        ]
+        self._set_status("Сравнение каталогов: совпадает %d · только в первом %d · "
+                         "только во втором %d · размер отличается %d"
+                         % (counts[catalog.STATUS_SAME], counts[catalog.STATUS_LEFT],
+                            counts[catalog.STATUS_RIGHT], counts[catalog.STATUS_DIFFERENT]))
+        if self.selftest:
+            self._selftest_diff = diff
+            return
+        if not messagebox.askyesno(APP_TITLE, "\n".join(lines) + "\n\nСохранить результат в Excel?"):
+            return
+        initial = "Сравнение_%s.xlsx" % datetime.now().strftime("%Y-%m-%d")
+        path = filedialog.asksaveasfilename(
+            title="Сохранить результат сравнения",
+            defaultextension=".xlsx",
+            initialdir=os.path.dirname(left_path) or os.path.dirname(right_path),
+            initialfile=initial,
+            filetypes=[("Результат Excel", "*.xlsx"), ("CSV", "*.csv")])
+        if not path:
+            return
+        try:
+            catalog.write_diff(diff, path)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(APP_TITLE, "Не удалось сохранить сравнение:\n%s" % exc)
+            return
+        messagebox.showinfo(APP_TITLE, "Результат сравнения сохранён:\n\n%s" % path)
+
     def start_search(self) -> None:
         if self.busy:
             return
@@ -939,6 +1091,7 @@ class App(tk.Tk):
         if not folder or not os.path.isdir(folder):
             messagebox.showerror(APP_TITLE, "Укажите существующую папку для поиска.")
             return
+        self._settings.set("search_folder", os.path.normpath(folder))
         extensions = core.parse_extensions(self._type_filter_text())
         try:
             start_ts = core.date_to_timestamp(self.date_from_var.get(), end_of_day=False)
@@ -1022,6 +1175,7 @@ class App(tk.Tk):
         if not folder or not os.path.isdir(folder):
             messagebox.showerror(APP_TITLE, "Укажите существующую папку для поиска дубликатов.")
             return
+        self._settings.set("dup_folder", os.path.normpath(folder))
         extensions = core.parse_extensions(self._type_filter_text(self.dup_type_var))
         self.cancel_requested = False
         self.duplicate_groups = []
@@ -1108,7 +1262,8 @@ class App(tk.Tk):
             else:
                 text = "Дубликатов не найдено · просмотрено файлов: %d" % scanned
         else:
-            text = ("Групп: %d · файлов в группах: %d · лишних копий: %d (%s)"
+            text = ("Групп: %d · файлов в группах: %d · лишних копий: %d · "
+                    "можно освободить %s"
                     % (total_groups, total_files, extra, core.format_size(extra_size)))
             if scanned:
                 text += " · просмотрено: %d" % scanned
@@ -1139,6 +1294,7 @@ class App(tk.Tk):
                                 len(groups)))
         self._refresh_source_counts()
         self._invalidate_plan()
+        self._update_dup_preview()
 
     def _select_all_dups(self, event=None):
         self.dup_tree.selection_set(self.dup_tree.get_children())
@@ -1445,9 +1601,31 @@ class App(tk.Tk):
         if not infos:
             self._reset_preview()
             return
-        self._schedule_preview(infos[0], len(infos))
+        self._schedule_preview("search", infos[0], len(infos))
 
-    def _schedule_preview(self, info, count: int) -> None:
+    def _update_dup_preview(self) -> None:
+        if not self.dup_preview_var.get():
+            return
+        infos = self._selected_dup_infos()
+        if not infos:
+            self._reset_dup_preview()
+            return
+        self._schedule_preview("dups", infos[0], len(infos))
+
+    def _toggle_dup_preview(self) -> None:
+        if self._preview_source == "dups":
+            self._preview_request_id += 1
+        if self.dup_preview_var.get():
+            try:
+                self.dup_preview_panel.pack(side="right", fill="y", padx=(6, 0),
+                                            before=self.dup_wrap)
+            except tk.TclError:
+                pass
+            self._update_dup_preview()
+        else:
+            self.dup_preview_panel.pack_forget()
+
+    def _schedule_preview(self, source: str, info, count: int) -> None:
         self._preview_request_id += 1
         request_id = self._preview_request_id
         if self._preview_after_id is not None:
@@ -1456,16 +1634,19 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         self._preview_after_id = self.after(
-            160, lambda: self._start_preview_job(request_id, info, count))
+            160, lambda: self._start_preview_job(request_id, source, info, count))
 
-    def _start_preview_job(self, request_id: int, info, count: int) -> None:
+    def _start_preview_job(self, request_id: int, source: str, info, count: int) -> None:
         self._preview_after_id = None
-        if request_id != self._preview_request_id or not self.preview_var.get():
+        enabled = self.preview_var.get() if source == "search" else self.dup_preview_var.get()
+        if request_id != self._preview_request_id or not enabled:
             return
-        self._show_preview_loading(info, count)
+        self._preview_source = source
+        self._show_preview_loading(source, info, count)
         self.update_idletasks()
+        image = self.preview_image if source == "search" else self.dup_preview_image
         try:
-            available = self.preview_image.winfo_height() - 8
+            available = image.winfo_height() - 8
         except tk.TclError:
             available = preview.THUMB_SIZE[0]
         side = max(120, min(preview.THUMB_SIZE[0], available))
@@ -1476,7 +1657,7 @@ class App(tk.Tk):
                 self._preview_queue.get_nowait()
         except queue.Empty:
             pass
-        self._preview_queue.put((request_id, info, count, size))
+        self._preview_queue.put((request_id, source, info, count, size))
 
     def _ensure_preview_worker(self) -> None:
         if self._preview_worker_started:
@@ -1486,45 +1667,60 @@ class App(tk.Tk):
 
     def _preview_worker_loop(self) -> None:
         while True:
-            request_id, info, count, size = self._preview_queue.get()
+            request_id, source, info, count, size = self._preview_queue.get()
             while True:
                 try:
-                    request_id, info, count, size = self._preview_queue.get_nowait()
+                    request_id, source, info, count, size = self._preview_queue.get_nowait()
                 except queue.Empty:
                     break
             try:
                 data = preview.render_preview(info.path, size)
-                self.q.put(("preview_done", request_id, info, count, data))
+                data["details"] = preview.file_details(info.path)
+                self.q.put(("preview_done", request_id, source, info, count, data))
             except Exception as exc:  # noqa: BLE001
-                self.q.put(("preview_done", request_id, info, count,
+                self.q.put(("preview_done", request_id, source, info, count,
                             {"kind": "none",
                              "text": "Не удалось построить превью:\n%s" % exc}))
 
-    def _preview_info_text(self, info, count: int) -> str:
+    def _preview_widgets(self, source: str) -> tuple:
+        if source == "dups":
+            return (self.dup_preview_image, self.dup_preview_text_frame,
+                    self.dup_preview_text, self.dup_preview_info)
+        return (self.preview_image, self.preview_text_frame,
+                self.preview_text, self.preview_info)
+
+    def _preview_info_text(self, info, count: int, details: dict = None) -> str:
         lines = []
         if count > 1:
             lines.append("Выбрано файлов: %d · показан первый" % count)
         lines.append(info.name)
-        lines.append("%s · изменён %s" % (
-            core.format_size(info.size), core.format_time(info.mtime)))
+        lines.append("%s · %s · изменён %s" % (
+            core.format_size(info.size), core.category_of(info.ext),
+            core.format_time(info.mtime)))
+        for line in preview.format_details(details or {}):
+            lines.append(line)
         lines.append(info.folder)
         return "\n".join(lines)
 
-    def _show_preview_loading(self, info, count: int) -> None:
-        self._preview_photo = None
+    def _show_preview_loading(self, source: str, info, count: int) -> None:
+        image, text_frame, _text, info_label = self._preview_widgets(source)
+        if source == "dups":
+            self._dup_preview_photo = None
+        else:
+            self._preview_photo = None
         try:
-            self.preview_text_frame.grid_remove()
-            self.preview_image.grid()
-            self.preview_image.configure(image="", text="Загрузка превью…",
-                                         compound="none")
-            self.preview_info.config(text=self._preview_info_text(info, count))
+            text_frame.grid_remove()
+            image.grid()
+            image.configure(image="", text="Загрузка превью…", compound="none")
+            info_label.config(text=self._preview_info_text(info, count))
         except tk.TclError:
             pass
 
-    def _render_file_preview(self, info, count: int, data: dict) -> None:
+    def _render_file_preview(self, source: str, info, count: int, data: dict) -> None:
+        image, text_frame, text, info_label = self._preview_widgets(source)
         kind = data.get("kind")
         try:
-            self.preview_info.config(text=self._preview_info_text(info, count))
+            info_label.config(text=self._preview_info_text(info, count, data.get("details")))
             if kind in ("image", "icon"):
                 ppm = data.get("ppm") or b""
                 try:
@@ -1532,43 +1728,55 @@ class App(tk.Tk):
                 except tk.TclError:
                     photo = None
                 if photo is None:
-                    self._preview_photo = None
-                    self.preview_text_frame.grid_remove()
-                    self.preview_image.grid()
-                    self.preview_image.configure(
-                        image="", text="Не удалось показать изображение.",
-                        compound="none")
+                    if source == "dups":
+                        self._dup_preview_photo = None
+                    else:
+                        self._preview_photo = None
+                    text_frame.grid_remove()
+                    image.grid()
+                    image.configure(image="", text="Не удалось показать изображение.",
+                                    compound="none")
                     return
-                self._preview_photo = photo
-                self.preview_text_frame.grid_remove()
-                self.preview_image.grid()
+                if source == "dups":
+                    self._dup_preview_photo = photo
+                else:
+                    self._preview_photo = photo
+                text_frame.grid_remove()
+                image.grid()
                 note = ("Превью недоступно — показан значок типа файла."
                         if kind == "icon" else "")
-                self.preview_image.configure(image=photo, text=note,
-                                             compound="top")
+                image.configure(image=photo, text=note, compound="top")
             elif kind == "text":
-                self._preview_photo = None
-                self.preview_image.grid_remove()
-                self.preview_text_frame.grid()
-                self.preview_text.configure(state="normal")
-                self.preview_text.delete("1.0", "end")
-                self.preview_text.insert("1.0", data.get("text") or "")
-                self.preview_text.configure(state="disabled")
-                self.preview_text.yview_moveto(0)
+                if source == "dups":
+                    self._dup_preview_photo = None
+                else:
+                    self._preview_photo = None
+                image.grid_remove()
+                text_frame.grid()
+                text.configure(state="normal")
+                text.delete("1.0", "end")
+                text.insert("1.0", data.get("text") or "")
+                text.configure(state="disabled")
+                text.yview_moveto(0)
             else:
-                self._preview_photo = None
-                self.preview_text_frame.grid_remove()
-                self.preview_image.grid()
-                self.preview_image.configure(
-                    image="", text=data.get("text") or "Превью недоступно.",
-                    compound="none")
+                if source == "dups":
+                    self._dup_preview_photo = None
+                else:
+                    self._preview_photo = None
+                text_frame.grid_remove()
+                image.grid()
+                image.configure(image="", text=data.get("text") or "Превью недоступно.",
+                                compound="none")
         except tk.TclError:
             pass
 
-    def _on_preview_done(self, request_id, info, count, data) -> None:
-        if request_id != self._preview_request_id or not self.preview_var.get():
+    def _on_preview_done(self, request_id, source, info, count, data) -> None:
+        if request_id != self._preview_request_id or source != self._preview_source:
             return
-        self._render_file_preview(info, count, data)
+        enabled = self.preview_var.get() if source == "search" else self.dup_preview_var.get()
+        if not enabled:
+            return
+        self._render_file_preview(source, info, count, data)
 
     def _reset_preview(self) -> None:
         self._preview_request_id += 1
@@ -1586,6 +1794,20 @@ class App(tk.Tk):
                 image="", text="Выберите файл в таблице,\nчтобы увидеть превью.",
                 compound="none")
             self.preview_info.config(text="Фото, PDF, документы, видео и текст")
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _reset_dup_preview(self) -> None:
+        if self._preview_source == "dups":
+            self._preview_request_id += 1
+        self._dup_preview_photo = None
+        try:
+            self.dup_preview_text_frame.grid_remove()
+            self.dup_preview_image.grid()
+            self.dup_preview_image.configure(
+                image="", text="Выберите дубликат в таблице,\nчтобы увидеть превью.",
+                compound="none")
+            self.dup_preview_info.config(text="Фото, PDF, документы, видео и текст")
         except (AttributeError, tk.TclError):
             pass
 
@@ -1978,6 +2200,8 @@ class App(tk.Tk):
         if not in_place and not dest:
             messagebox.showerror(APP_TITLE, "Укажите папку назначения или включите режим «на месте».")
             return
+        if not in_place:
+            self._settings.set("dest_folder", os.path.normpath(dest))
         if not in_place and not os.path.isdir(dest):
             if not messagebox.askyesno(APP_TITLE, "Папки\n%s\nещё нет. Создать её?" % dest):
                 return
@@ -2135,6 +2359,7 @@ class App(tk.Tk):
                     fh.write(b"x" * 10)
             self._selftest_tmp = tmp
             self.folder_var.set(tmp)
+            self.dup_folder_var.set(tmp)
             self.type_var.set("Все файлы")
             self.period_var.set("За всё время")
             self.date_from_var.set("")
@@ -2149,7 +2374,8 @@ class App(tk.Tk):
         if condition():
             then()
         elif tries <= 0:
-            print("SELFTEST FAILED: превышено время ожидания")
+            print("SELFTEST FAILED: превышено время ожидания (ждём %s)" %
+                  getattr(then, "__name__", then))
             self.after(10, self.destroy)
         else:
             self.after(100, lambda: self._selftest_wait(condition, then, tries - 1))
@@ -2262,6 +2488,33 @@ class App(tk.Tk):
             rows = core.duplicate_export_rows(self.duplicate_groups)
             assert core.export_table(export_path, core.DUPLICATE_EXPORT_HEADERS, rows) == 4
             self.dup_tree.selection_set(self.dup_tree.get_children())
+            assert "можно освободить" in self.dup_summary.cget("text"), \
+                "в сводке дублей нет экономии места"
+            self.dup_tree.selection_set(self.dup_tree.get_children())
+            assert "можно освободить" in self.dup_summary.cget("text"), \
+                "в сводке дублей нет экономии места"
+            self.dup_preview_var.set(True)
+            self._update_dup_preview()
+            self._selftest_dup_preview_seen = False
+
+            def _dup_preview_ready():
+                try:
+                    text = self.dup_preview_info.cget("text")
+                    return bool(text.strip()) and "Фото" not in text
+                except tk.TclError:
+                    return False
+
+            self._selftest_wait(_dup_preview_ready, self._selftest_step3c)
+            return
+        except AssertionError as exc:
+            print("SELFTEST FAILED:", exc)
+            self.after(10, self.destroy)
+
+    def _selftest_step3c(self) -> None:
+        try:
+            info_text = self.dup_preview_info.cget("text")
+            assert info_text.strip(), "превью дубликата пусто"
+            assert "Фото, PDF" not in info_text, "превью дубликата не отрисовалось"
             self._goto_sort_duplicates()
             assert self.sort_source_var.get() == "dup_selection", "дубли не передались в перенос"
             assert len(self._files_for_sort()) == 4, "в перенос попало %d дублей вместо 4" % len(self._files_for_sort())
@@ -2283,6 +2536,23 @@ class App(tk.Tk):
             targets = {op.dst for op in self.current_ops}
             assert len(targets) == 4, "цели операций не уникальны"
             assert all(os.path.isfile(op.src) for op in self.current_ops), "исходные файлы пропали"
+            catalog_path = os.path.join(self._selftest_export_dir, "selftest_catalog.xlsx")
+            self._selftest_catalog_path = catalog_path
+            items = catalog.items_from_files(self.filtered_files, self._selftest_tmp)
+            assert catalog.write_catalog(catalog.Catalog("Самотест", items), catalog_path) == 4
+            loaded = catalog.read_catalog(catalog_path)
+            assert loaded.count == 4, "каталог прочитан не полностью: %d" % loaded.count
+            other_path = os.path.join(self._selftest_export_dir, "other.csv")
+            core.export_table(other_path, ["Имя", "Размер (байт)"],
+                              [["note.txt", 10], ["чужой.mkv", 7]])
+            self.compare_catalogs = lambda: None  # диалоги в самотесте не открываем
+            left = catalog.read_catalog(catalog_path)
+            right = catalog.read_catalog(other_path)
+            diff = catalog.compare_catalogs(left, right)
+            only_right = [row.name for row in diff.of(catalog.STATUS_RIGHT)]
+            same = [row.name for row in diff.of(catalog.STATUS_SAME)]
+            assert only_right == ["чужой.mkv"], "сравнение не нашло файл только во втором: %r" % only_right
+            assert "note.txt" in same, "общий файл не совпал"
             print("SELFTEST OK")
             self.selftest_ok = True
         except AssertionError as exc:

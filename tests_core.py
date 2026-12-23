@@ -10,8 +10,10 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import catalog  # noqa: E402
 import core  # noqa: E402
 import preview  # noqa: E402
+import settings  # noqa: E402
 
 
 def make_file(path: str, size: int = 10, mtime: float = None) -> str:
@@ -402,6 +404,73 @@ def main() -> int:
               binary_result["kind"] == "icon" and
               binary_result["ppm"].startswith(b"P6\n"),
               "kind=%r" % binary_result.get("kind"))
+        png_size = preview.image_size(image_path)
+        check("размер PNG читается", png_size == (40, 30), "got %r" % (png_size,))
+        check("подпись превью: размер картинки",
+              preview.format_details({"width": 40, "height": 30}) == ["40 × 30"])
+        check("подпись превью: исполнитель и название",
+              preview.format_details({"artist": "A", "title": "B", "album": "C", "year": "2020"}) ==
+              ["A — B", "C · 2020"])
+
+        print("16) Каталог")
+        catalog_files = core.scan_folder(os.path.join(root, "music"))
+        items = catalog.items_from_files(catalog_files, os.path.join(root, "music"))
+        check("каталог: относительные пути без диска",
+              len(items) == 3 and all(not os.path.isabs(item.relpath) for item in items) and
+              any(item.relpath == "sub\\Artist One - Song C.mp3" for item in items),
+              "got %r" % ([item.relpath for item in items],))
+        book = catalog.Catalog("Мультфильмы", items, created="22.12.2026 10:00",
+                               source="music")
+        xlsx_path = os.path.join(root, "catalog.xlsx")
+        csv_path = os.path.join(root, "catalog.csv")
+        check("каталог xlsx записан", catalog.write_catalog(book, xlsx_path) == 3)
+        check("каталог csv записан", catalog.write_catalog(book, csv_path) == 3)
+        loaded = catalog.read_catalog(xlsx_path)
+        check("каталог xlsx читается обратно",
+              loaded.title == "Мультфильмы" and loaded.count == 3 and
+              {item.name for item in loaded.items} == {item.name for item in items})
+        loaded_csv = catalog.read_catalog(csv_path)
+        check("каталог csv читается обратно",
+              loaded_csv.count == 3 and loaded_csv.title == "Мультфильмы")
+        other = catalog.Catalog("Другой", [
+            catalog.CatalogItem("Artist One - Song A.mp3", items[0].size, "mp3", "Музыка"),
+            catalog.CatalogItem("Новый фильм.mkv", 5000, "mkv", "Видео"),
+            catalog.CatalogItem("Artist Two - Song B.flac", 1, "flac", "Музыка"),
+        ])
+        mine = catalog.Catalog("Мой", items)
+        diff = catalog.compare_catalogs(mine, other)
+        by_name = {}
+        for row in diff.rows:
+            by_name.setdefault(row.name.casefold(), set()).add(row.status)
+        check("сравнение: совпало по имени и размеру",
+              catalog.STATUS_SAME in by_name["artist one - song a.mp3"])
+        check("сравнение: только в первом каталоге",
+              by_name["artist one - song c.mp3"] == {catalog.STATUS_LEFT})
+        check("сравнение: только во втором каталоге",
+              by_name["новый фильм.mkv"] == {catalog.STATUS_RIGHT})
+        check("сравнение: размер отличается",
+              by_name["artist two - song b.flac"] == {catalog.STATUS_DIFFERENT})
+        diff_path = os.path.join(root, "diff.xlsx")
+        check("сравнение сохраняется", catalog.write_diff(diff, diff_path) == len(diff.rows))
+        old_export = os.path.join(root, "old-export.csv")
+        core.export_files(catalog_files, old_export)
+        from_export = catalog.read_catalog(old_export)
+        check("старый экспорт списка тоже читается как каталог",
+              from_export.count == 3 and
+              all(item.size > 0 and item.name for item in from_export.items))
+
+        print("17) Настройки")
+        settings_path = os.path.join(root, "settings.json")
+        store = settings.SettingsStore(settings_path, load=False)
+        store.set("search_folder", root)
+        store.set("search_folder", root)
+        again = settings.SettingsStore(settings_path)
+        check("настройки сохраняются и читаются",
+              again.get("search_folder") == root and os.path.isfile(settings_path))
+        again.set("catalog_dir", os.path.join(root, "каталоги"))
+        check("настройка дописывается, прежняя остаётся",
+              settings.SettingsStore(settings_path).get("search_folder") == root and
+              settings.SettingsStore(settings_path).get("catalog_dir").endswith("каталоги"))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

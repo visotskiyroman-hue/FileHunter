@@ -261,6 +261,109 @@ def _read_text(path: str) -> Optional[str]:
     return text
 
 
+def image_size(path: str) -> Optional[Tuple[int, int]]:
+    """Ширина и высота PNG/JPEG/GIF/BMP без сторонних библиотек."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(32)
+            if head.startswith(b"\x89PNG\r\n\x1a\n") and len(head) >= 24:
+                import struct
+                width, height = struct.unpack(">II", head[16:24])
+                return int(width), int(height)
+            if head.startswith(b"GIF8") and len(head) >= 10:
+                import struct
+                width, height = struct.unpack("<HH", head[6:10])
+                return int(width), int(height)
+            if head.startswith(b"BM") and len(head) >= 26:
+                import struct
+                width, height = struct.unpack("<ii", head[18:26])
+                return int(width), abs(int(height))
+            if head.startswith(b"\xff\xd8"):
+                return _jpeg_size(fh, head)
+    except OSError:
+        return None
+    return None
+
+
+def _jpeg_size(fh, head: bytes) -> Optional[Tuple[int, int]]:
+    import struct
+    data = head
+    pos = 2
+    while pos + 8 < len(data) or True:
+        if pos + 4 > len(data):
+            extra = fh.read(pos + 4 - len(data) + 16)
+            if not extra:
+                return None
+            data += extra
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+        marker = data[pos + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            if pos + 9 > len(data):
+                data += fh.read(pos + 9 - len(data))
+            if pos + 9 > len(data):
+                return None
+            height, width = struct.unpack(">HH", data[pos + 5:pos + 9])
+            return int(width), int(height)
+        if marker == 0xD8 or marker == 0x01 or 0xD0 <= marker <= 0xD9:
+            pos += 2
+            continue
+        if pos + 4 > len(data):
+            data += fh.read(16)
+        if pos + 4 > len(data):
+            return None
+        length = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+        pos += 2 + length
+        if pos > 1024 * 1024:
+            return None
+
+
+def file_details(path: str) -> dict:
+    """Дополнительные сведения для панели превью: размер картинки и теги аудио."""
+    details: dict = {}
+    ext = os.path.splitext(path)[1].lower()
+    if ext in {".png", ".jpg", ".jpeg", ".gif", ".bmp"}:
+        size = image_size(path)
+        if size:
+            details["width"], details["height"] = size
+    if ext in {".mp3", ".flac"}:
+        try:
+            import audio_tags
+            tags = audio_tags.read_tags(path) or {}
+        except Exception:
+            tags = {}
+        for key in ("artist", "title", "album", "year"):
+            value = str(tags.get(key) or "").strip()
+            if value:
+                details[key] = value
+    return details
+
+
+def format_details(details: dict) -> list:
+    """Короткие строки для подписи под превью."""
+    lines = []
+    width = details.get("width")
+    height = details.get("height")
+    if width and height:
+        lines.append("%d × %d" % (width, height))
+    audio = []
+    if details.get("artist"):
+        audio.append(str(details["artist"]))
+    if details.get("title"):
+        audio.append(str(details["title"]))
+    if audio:
+        lines.append(" — ".join(audio))
+    extra = []
+    if details.get("album"):
+        extra.append(str(details["album"]))
+    if details.get("year"):
+        extra.append(str(details["year"]))
+    if extra:
+        lines.append(" · ".join(extra))
+    return lines
+
+
 def render_preview(path: str, size: Tuple[int, int] = THUMB_SIZE) -> dict:
     """Строит превью: {'kind': 'text'|'image'|'icon'|'none', ...}."""
     ext = os.path.splitext(path)[1].lower()
