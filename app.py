@@ -23,7 +23,7 @@ import core
 import preview
 import settings
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 APP_TITLE = "FileHunter %s — поиск и сортировка файлов" % APP_VERSION
 
 DATE_FMT = "%d.%m.%Y"
