@@ -54,10 +54,23 @@ def enable_dpi_awareness() -> None:
         pass
 
 
+def resource_path(name: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+def apply_window_icon(win: tk.Tk) -> None:
+    try:
+        win.iconbitmap(default=resource_path("icon.ico"))
+    except Exception:
+        pass
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(APP_TITLE)
+        apply_window_icon(self)
         self.minsize(940, 620)
         self._center(1180, 800)
 
