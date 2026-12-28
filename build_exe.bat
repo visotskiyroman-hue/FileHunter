@@ -2,7 +2,7 @@
 rem Builds dist\FileHunter.exe from FileHunter.spec and packs the portable ZIP.
 setlocal
 cd /d "%~dp0"
-call python -m pip install --upgrade pyinstaller
+call python -m pip install --upgrade pyinstaller pillow
 if errorlevel 1 goto :fail
 call python -m PyInstaller --noconfirm --clean FileHunter.spec
 if errorlevel 1 goto :fail

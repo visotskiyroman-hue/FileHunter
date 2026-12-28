@@ -1,0 +1,170 @@
+{
+  "ok": true,
+  "wcag_contrast": {
+    "light": {
+      "on_primary/primary": 6.63,
+      "on_primary_container/primary_container": 11.27,
+      "on_surface/surface": 14.34,
+      "on_surface/surface_container_lowest": 15.41,
+      "on_surface_variant/surface": 6.56,
+      "on_surface_variant/surface_container_lowest": 7.05,
+      "selection_fg/selection_bg": 11.27,
+      "match_fg/match_bg": 11.12,
+      "on_secondary/secondary": 6.26,
+      "on_secondary_container/secondary_container": 11.51,
+      "on_tertiary/tertiary": 6.78,
+      "on_tertiary_container/tertiary_container": 12.74,
+      "on_error/error": 6.22,
+      "on_error_container/error_container": 12.77,
+      "on_warning_container/warning_container": 9.5,
+      "on_success_container/success_container": 11.07
+    },
+    "dark": {
+      "on_primary/primary": 8.62,
+      "on_primary_container/primary_container": 7.18,
+      "on_surface/surface": 14.33,
+      "on_surface/surface_container_lowest": 15.0,
+      "on_surface_variant/surface": 9.75,
+      "on_surface_variant/surface_container_lowest": 10.2,
+      "selection_fg/selection_bg": 7.18,
+      "match_fg/match_bg": 7.2,
+      "on_secondary/secondary": 8.45,
+      "on_secondary_container/secondary_container": 8.97,
+      "on_tertiary/tertiary": 7.9,
+      "on_tertiary_container/tertiary_container": 7.5,
+      "on_error/error": 7.16,
+      "on_error_container/error_container": 8.23,
+      "on_warning_container/warning_container": 6.98,
+      "on_success_container/success_container": 8.0
+    }
+  },
+  "glyphs": {
+    "canonical_count": 52,
+    "ttf_sizes_kib": {
+      "MaterialSymbolsRounded-Filled.ttf": 15.9,
+      "MaterialSymbolsRounded-Medium.ttf": 15.4,
+      "MaterialSymbolsRounded-Regular.ttf": 15.4,
+      "Roboto-Bold.ttf": 93.4,
+      "Roboto-Medium.ttf": 92.9,
+      "Roboto-Regular.ttf": 92.8,
+      "Roboto-SemiBold.ttf": 93.4
+    }
+  },
+  "tk_runtime": {
+    "pre_root_mapping": {
+      "regular": "Roboto",
+      "medium": "Roboto Medium",
+      "semibold": "Roboto SemiBold",
+      "bold": "Roboto",
+      "mono": "Consolas"
+    },
+    "resolved_mapping": {
+      "regular": "Roboto",
+      "medium": "Roboto Medium",
+      "semibold": "Roboto SemiBold",
+      "bold": "Roboto",
+      "mono": "Consolas"
+    },
+    "roboto_families_in_tk": [
+      "Roboto",
+      "Roboto Medium",
+      "Roboto SemiBold"
+    ],
+    "measure_widths_14pt": {
+      "Roboto": 142,
+      "Roboto Medium": 142,
+      "Roboto SemiBold": 142
+    },
+    "gdi_usWeightClass": {
+      "Roboto": 400,
+      "Roboto Medium": 500,
+      "Roboto SemiBold": 600
+    },
+    "font_specs": {
+      "display_small": [
+        "Roboto",
+        24
+      ],
+      "headline_small": [
+        "Roboto Medium",
+        18
+      ],
+      "title_large": [
+        "Roboto Medium",
+        15
+      ],
+      "title_medium": [
+        "Roboto Medium",
+        12
+      ],
+      "title_small": [
+        "Roboto Medium",
+        11
+      ],
+      "body_large": [
+        "Roboto",
+        11
+      ],
+      "body_medium": [
+        "Roboto",
+        10
+      ],
+      "body_small": [
+        "Roboto",
+        9
+      ],
+      "label_large": [
+        "Roboto Medium",
+        10
+      ],
+      "label_medium": [
+        "Roboto Medium",
+        9
+      ],
+      "label_small": [
+        "Roboto Medium",
+        9
+      ],
+      "mono": [
+        "Consolas",
+        10
+      ]
+    },
+    "photoimages_rendered": 64,
+    "ico_sizes": [
+      [
+        16,
+        16
+      ],
+      [
+        24,
+        24
+      ],
+      [
+        32,
+        32
+      ],
+      [
+        48,
+        48
+      ],
+      [
+        64,
+        64
+      ],
+      [
+        128,
+        128
+      ],
+      [
+        256,
+        256
+      ]
+    ]
+  },
+  "outputs": {
+    "icon_sheet_light": "C:\\Users\\user\\Documents\\kimi\\tasks\\2026-12-28\\10-39-41-353f8292\\FileHunter\\m3skin\\assets\\icon_sheet_light.png",
+    "icon_sheet_dark": "C:\\Users\\user\\Documents\\kimi\\tasks\\2026-12-28\\10-39-41-353f8292\\FileHunter\\m3skin\\assets\\icon_sheet_dark.png",
+    "brand_preview": "C:\\Users\\user\\Documents\\kimi\\tasks\\2026-12-28\\10-39-41-353f8292\\FileHunter\\m3skin\\assets\\brand_preview.png"
+  }
+}

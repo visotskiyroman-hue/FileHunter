@@ -23,8 +23,92 @@ import core
 import preview
 import settings
 
+from types import SimpleNamespace
+
+from m3skin import brand as m3brand
+from m3skin import fonts as m3fonts
+from m3skin import ttk_theme as m3ttk
+from m3skin import widgets as m3widgets
+from m3skin.tokens import load_default_skin, load_skin
+from m3skin.ttk_theme import hex_to_rgb
+
 APP_VERSION = "1.1.3"
 APP_TITLE = "FileHunter %s — поиск и сортировка файлов" % APP_VERSION
+
+_BUILTIN_SKIN_TITLES = {"quiet_m3": "Серо-голубой", "quiet_m3_sage": "Шалфей"}
+
+
+def _get_skin_manager():
+    """Ленивый импорт skin_manager (пакет может работать и до его появления)."""
+    try:
+        from m3skin import skin_manager  # type: ignore
+        return skin_manager
+    except Exception:
+        return None
+
+
+def _skins_root_dir() -> str:
+    return os.path.join(os.path.dirname(settings.settings_path()), "skins")
+
+
+def _load_skin_tokens(skin_id: str, user_dir: str | None = None):
+    """Загружает SkinTokens по id скина с защищённым fallback на quiet_m3."""
+    skin_id = str(skin_id or "quiet_m3")
+    sm = _get_skin_manager()
+    if sm is not None:
+        try:
+            return sm.load_skin_by_id(skin_id, user_dir=user_dir)
+        except Exception:
+            pass
+    candidates = []
+    if user_dir:
+        candidates.append(os.path.join(user_dir, "%s.json" % skin_id))
+    try:
+        import m3skin.tokens as _tok_mod
+        builtin_dir = os.path.join(os.path.dirname(os.path.abspath(_tok_mod.__file__)), "skins")
+        candidates.append(os.path.join(builtin_dir, "%s.json" % skin_id))
+    except Exception:
+        pass
+    for path in candidates:
+        try:
+            if os.path.isfile(path):
+                return load_skin(path)
+        except Exception:
+            pass
+    return load_default_skin()
+
+
+def _list_skin_infos(user_dir: str | None = None):
+    """Список объектов с атрибутами .id и .title для селектора скинов."""
+    sm = _get_skin_manager()
+    if sm is not None:
+        try:
+            infos = list(sm.list_skins(user_dir=user_dir))
+            if infos:
+                return infos
+        except Exception:
+            pass
+    ids = []
+    dirs = []
+    if user_dir:
+        dirs.append(user_dir)
+    try:
+        import m3skin.tokens as _tok_mod
+        dirs.append(os.path.join(os.path.dirname(os.path.abspath(_tok_mod.__file__)), "skins"))
+    except Exception:
+        pass
+    for folder in dirs:
+        try:
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".json"):
+                    sid = name[:-5]
+                    if sid not in ids:
+                        ids.append(sid)
+        except Exception:
+            pass
+    ordered = [sid for sid in ("quiet_m3", "quiet_m3_sage") if sid in ids]
+    ordered.extend(sorted(sid for sid in ids if sid not in ordered))
+    return [SimpleNamespace(id=sid, title=_BUILTIN_SKIN_TITLES.get(sid, sid)) for sid in ordered]
 
 DATE_FMT = "%d.%m.%Y"
 DISPLAY_LIMIT = 15000   # максимум строк в таблице результатов
@@ -58,8 +142,8 @@ class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(APP_TITLE)
-        self.minsize(940, 620)
-        self._center(1180, 800)
+        self.minsize(1040, 680)
+        self._center(1280, 840)
 
         # --- состояние -----------------------------------------------------
         self.files: list = []          # все найденные файлы
@@ -126,11 +210,36 @@ class App(tk.Tk):
         self._preview_source = ""
         self._dup_preview_photo = None
 
+        # --- тема Material 3 («Тихий Material You») ------------------------
+        self._preview_matte_rgb = (255, 255, 255)
+        self._brand_logo_photo = None
+        self._skin_ids: list = []
+        self._in_apply_colors = False
+        self.skin_name = str(self._settings.get("skin_name", "quiet_m3") or "quiet_m3")
+        self.tokens = _load_skin_tokens(self.skin_name, self._skins_dir())
+        mode_setting = self._settings.get("theme_mode", "light")
+        mode = "dark" if mode_setting == "dark" else "light"
+        try:
+            m3fonts.ensure_fonts()
+        except Exception:
+            pass
+        self.theme = m3ttk.apply_theme(self, self.tokens, mode=mode)
+        self._preview_matte_rgb = hex_to_rgb(self.theme.c("surface_container_lowest"))
+        try:
+            m3brand.apply_window_icon(self, mode=mode)
+        except Exception:
+            pass
+
         self._setup_style()
         self._build_ui()
+        self.theme.add_listener(self._on_theme_changed)
         self.template_var.trace_add("write", self._invalidate_plan)
         self.dest_var.trace_add("write", self._invalidate_plan)
         self.after(80, self._pump)
+
+    def _skins_dir(self) -> str:
+        """Пользовательская папка скинов (%APPDATA%\\FileHunter\\skins)."""
+        return _skins_root_dir()
 
     # ------------------------------------------------------------------
     # Общие помощники
@@ -144,17 +253,8 @@ class App(tk.Tk):
         self.geometry("%dx%d+%d+%d" % (w, h, x, y))
 
     def _setup_style(self) -> None:
-        try:
-            ttk.Style().theme_use("vista")
-        except tk.TclError:
-            pass
-        style = ttk.Style()
-        try:
-            line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
-            style.configure("Treeview", rowheight=int(line * 1.55) + 2)
-            style.configure("Treeview.Heading", font=(tkfont.nametofont("TkDefaultFont").actual("family"), 9, "bold"))
-        except Exception:
-            pass
+        """Стили ttk полностью применяет ``self.theme`` (база clam, без vista)."""
+        return None
 
     def _set_status(self, text: str) -> None:
         self.status_label.config(text=text)
@@ -168,7 +268,7 @@ class App(tk.Tk):
             self.progress.start(12)
         else:
             self.progress.stop()
-            self.progress.config(mode="indeterminate", value=0)
+            self.progress.config(mode="determinate", maximum=100, value=0)
             for b in self._action_buttons:
                 b.config(state="normal")
             self._refresh_undo_button()
@@ -250,163 +350,406 @@ class App(tk.Tk):
 
     def _build_ui(self) -> None:
         self._build_status_bar()
+        self._build_header()
         self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=(8, 2))
-        self.tab_search = ttk.Frame(self.nb)
-        self.tab_dups = ttk.Frame(self.nb)
-        self.tab_sort = ttk.Frame(self.nb)
-        self.nb.add(self.tab_search, text="  Поиск  ")
-        self.nb.add(self.tab_dups, text="  Дубликаты  ")
-        self.nb.add(self.tab_sort, text="  Перенос и сортировка  ")
+        self.nb.pack(fill="both", expand=True, padx=14, pady=(2, 2))
+        self.tab_search = ttk.Frame(self.nb, style="TFrame")
+        self.tab_dups = ttk.Frame(self.nb, style="TFrame")
+        self.tab_sort = ttk.Frame(self.nb, style="TFrame")
+        self.nb.add(self.tab_search, text="Поиск")
+        self.nb.add(self.tab_dups, text="Дубликаты")
+        self.nb.add(self.tab_sort, text="Перенос и сортировка")
         self._build_search_tab()
         self._build_duplicates_tab()
         self._build_sort_tab()
+        m3ttk.polish_children(self)
+        self._apply_theme_colors()
+        # Глобальные горячие клавиши окна (один раз, работают на любой вкладке)
+        self.bind("<F5>", self._on_hotkey_f5)
+        self.bind("<Escape>", self._on_hotkey_escape)
+        self.bind("<Control-Alt-t>", self._on_hotkey_toggle_theme)
+
+    def _on_hotkey_f5(self, event=None):
+        self.start_search()
+        return "break"
+
+    def _on_hotkey_escape(self, event=None):
+        self._cancel_search()
+        return None
+
+    def _on_hotkey_toggle_theme(self, event=None):
+        self.toggle_theme_mode()
+        return "break"
 
     def _build_status_bar(self) -> None:
-        bar = ttk.Frame(self)
-        bar.pack(side="bottom", fill="x", padx=8, pady=(0, 6))
-        self.status_label = ttk.Label(bar, text="Готово", anchor="w")
+        wrap = ttk.Frame(self, style="TFrame")
+        wrap.pack(side="bottom", fill="x", padx=20, pady=(0, 10))
+        ttk.Separator(wrap, orient="horizontal").pack(fill="x", pady=(0, 8))
+        bar = ttk.Frame(wrap, style="TFrame")
+        bar.pack(fill="x")
+        self.status_label = ttk.Label(bar, text="Готово", anchor="w", style="Status.TLabel")
         self.status_label.pack(side="left", fill="x", expand=True)
-        self.progress = ttk.Progressbar(bar, mode="indeterminate", length=200)
+        self.progress = ttk.Progressbar(bar, mode="determinate", maximum=100, value=0, length=220,
+                                        style="Horizontal.TProgressbar")
         self.progress.pack(side="right", padx=(8, 0))
+
+    def _build_header(self) -> None:
+        header = ttk.Frame(self, style="TFrame")
+        header.pack(fill="x", padx=20, pady=(14, 6))
+
+        self._logo_lbl = ttk.Label(header, style="TLabel")
+        self._logo_lbl.pack(side="left", padx=(0, 10))
+
+        title_col = ttk.Frame(header, style="TFrame")
+        title_col.pack(side="left")
+        ttk.Label(title_col, text="File Hunter", style="Headline.TLabel").pack(anchor="w")
+        ttk.Label(title_col, text="Поиск, дубликаты и порядок в файлах",
+                  style="Muted.TLabel").pack(anchor="w", pady=(1, 0))
+
+        m3widgets.M3Badge(header, text="v%s" % APP_VERSION, tone="neutral",
+                          theme=self.theme).pack(side="left", padx=(14, 0), pady=6)
+
+        # Правый блок (pack side="right" в обратном визуальном порядке)
+        self.btn_skins_folder = m3widgets.M3Button(
+            header, text="", icon="folder_open", variant="text", compact=True,
+            height=36, command=self._open_skins_folder, theme=self.theme,
+        )
+        self.btn_skins_folder.pack(side="right", padx=(4, 0))
+        self.skin_combo = ttk.Combobox(header, state="readonly", width=17)
+        self.skin_combo.pack(side="right", padx=(6, 0), pady=4)
+        self.skin_combo.bind("<<ComboboxSelected>>", self._on_skin_combo)
+        ttk.Label(header, text="Стиль", style="Muted.TLabel").pack(side="right", padx=(0, 2))
+
+        self.btn_theme = m3widgets.M3Button(
+            header, text="Тёмная тема", icon="dark_mode", variant="tonal",
+            height=36, command=self.toggle_theme_mode, theme=self.theme,
+        )
+        self.btn_theme.pack(side="right", padx=(0, 12))
+        self._sync_skin_combo_values()
+
+    # -- тема, скины и цвета приложения -------------------------------------
+
+    def _sync_skin_combo_values(self) -> None:
+        if not hasattr(self, "skin_combo"):
+            return
+        skins = _list_skin_infos(self._skins_dir())
+        # Текущий скин показываем в списке, даже если его файл скрыли/удалили
+        titles = []
+        ids = []
+        for info in skins:
+            sid = str(getattr(info, "id", "") or "")
+            title = str(getattr(info, "title", "") or sid)
+            if sid and sid not in ids:
+                ids.append(sid)
+                titles.append(title)
+        if self.skin_name not in ids:
+            ids.insert(0, self.skin_name)
+            titles.insert(0, _BUILTIN_SKIN_TITLES.get(self.skin_name, self.skin_name))
+        self._skin_ids = ids
+        self.skin_combo["values"] = titles
+        try:
+            self.skin_combo.current(ids.index(self.skin_name))
+        except (ValueError, tk.TclError):
+            pass
+
+    def _on_skin_combo(self, event=None) -> None:
+        try:
+            idx = self.skin_combo.current()
+        except tk.TclError:
+            return
+        if 0 <= idx < len(self._skin_ids):
+            self.set_skin(self._skin_ids[idx])
+
+    def _open_skins_folder(self) -> None:
+        folder = self._skins_dir()
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            pass
+        if self.selftest:
+            return
+        if sys.platform == "win32":
+            try:
+                os.startfile(folder)
+            except OSError:
+                pass
+
+    def toggle_theme_mode(self) -> None:
+        new_mode = "dark" if self.theme.mode == "light" else "light"
+        self.theme.set_mode(new_mode)
+        self._apply_theme_colors()
+        self._settings.update({"theme_mode": new_mode, "skin_name": self.skin_name})
+
+    def set_skin(self, skin_id: str) -> None:
+        skin_id = str(skin_id or "quiet_m3")
+        tokens = _load_skin_tokens(skin_id, self._skins_dir())
+        self.theme.tokens = tokens
+        self.tokens = tokens
+        self.skin_name = skin_id
+        # set_mode пере-применяет все стили, option_add и перерисовывает M3-виджеты
+        self.theme.set_mode(self.theme.mode)
+        self._sync_skin_combo_values()
+        m3ttk.polish_children(self)
+        self._apply_theme_colors()
+        self._settings.update({"theme_mode": self.theme.mode, "skin_name": self.skin_name})
+
+    def _on_theme_changed(self, theme=None) -> None:
+        self._apply_theme_colors()
+
+    def _apply_theme_colors(self) -> None:
+        if getattr(self, "_in_apply_colors", False) or not hasattr(self, "theme"):
+            return
+        self._in_apply_colors = True
+        try:
+            c = self.theme.colors
+            low = c["surface_container_lowest"]
+            surf = c["surface"]
+            self._preview_matte_rgb = hex_to_rgb(low)
+
+            if hasattr(self, "results"):
+                self.results.tag_configure("odd", background=c["row_alt"], foreground=c["on_surface"])
+                self.results.tag_configure("match", background=c["match_bg"], foreground=c["match_fg"])
+            if hasattr(self, "dup_tree"):
+                self.dup_tree.tag_configure("evengroup", background=c["row_alt"], foreground=c["on_surface"])
+            if hasattr(self, "preview"):
+                self.preview.tag_configure("skip", background=low, foreground=c["on_surface_variant"])
+                self.preview.tag_configure("same", background=low, foreground=c["on_surface_variant"])
+                self.preview.tag_configure("rename", background=c["warning_container"],
+                                           foreground=c["on_warning_container"])
+                self.preview.tag_configure("overwrite", background=c["error_container"],
+                                           foreground=c["on_error_container"])
+            for tw in (getattr(self, "preview_text", None), getattr(self, "dup_preview_text", None)):
+                if tw is not None:
+                    self.theme.style_text(tw)
+            for menu in (getattr(self, "menu", None), getattr(self, "dup_menu", None)):
+                if menu is not None:
+                    self.theme.style_menu(menu)
+            # Внешние обёртки превью (tk.Frame) должны сливаться с surface окна
+            for wrap in (getattr(self, "_preview_panel_wrap", None),
+                         getattr(self, "_dup_preview_panel_wrap", None)):
+                if wrap is not None:
+                    try:
+                        wrap.configure(bg=surf)
+                    except tk.TclError:
+                        pass
+            # Логотип, кнопка темы и иконка окна
+            if getattr(self, "_logo_lbl", None) is not None:
+                try:
+                    self._brand_logo_photo = m3brand.logo_image(40, mode=self.theme.mode)
+                    self._logo_lbl.configure(image=self._brand_logo_photo)
+                except Exception:
+                    pass
+            if getattr(self, "btn_theme", None) is not None:
+                dark = self.theme.mode == "dark"
+                self.btn_theme.config(text="Светлая тема" if dark else "Тёмная тема",
+                                      icon="light_mode" if dark else "dark_mode")
+            try:
+                self._sync_skin_combo_values()
+            except Exception:
+                pass
+            try:
+                m3brand.apply_window_icon(self, mode=self.theme.mode)
+            except Exception:
+                pass
+        finally:
+            self._in_apply_colors = False
+
+    def _mk_btn(self, parent, text, command, *, variant="outlined", icon=None,
+                compact=False, height=34, state="normal", track=True,
+                side="left", padx=(0, 6)):
+        """Создаёт M3Button и (если track=True) добавляет в _action_buttons один раз."""
+        b = m3widgets.M3Button(parent, text=text, command=command, variant=variant,
+                               icon=icon, compact=compact, height=height,
+                               state=state, theme=self.theme)
+        b.pack(side=side, padx=padx)
+        if track and b not in self._action_buttons:
+            self._action_buttons.append(b)
+        return b
 
     def _build_search_tab(self) -> None:
         tab = self.tab_search
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(8, 2))
-        ttk.Label(row, text="Папка поиска:").pack(side="left")
+        # Нижняя панель действий пакуется первой (side="bottom") — всегда видна целиком
+        bottom = ttk.Frame(tab, style="TFrame")
+        bottom.pack(side="bottom", fill="x", padx=6, pady=(4, 8))
+
+        row1 = ttk.Frame(bottom, style="TFrame")
+        row1.pack(fill="x", pady=(0, 4))
+        self.btn_show_rows = self._mk_btn(
+            row1, "Показать все строки", self._show_all_rows, variant="tonal",
+            compact=True, height=32, state="disabled", track=False, side="right", padx=(6, 0))
+        self._mk_btn(row1, "Открыть в проводнике",
+                     lambda: self._open_in_explorer(self._selected_infos()),
+                     variant="outlined", compact=True, height=32)
+        self._mk_btn(row1, "Открыть файл", self._open_files,
+                     variant="outlined", compact=True, height=32)
+        self._mk_btn(row1, "Копировать путь", self._copy_paths,
+                     variant="outlined", compact=True, height=32)
+        self._mk_btn(row1, "Экспорт списка…", self.export_search_results,
+                     variant="text", compact=True, height=32, padx=(2, 2))
+        self._mk_btn(row1, "Каталог…", self.export_catalog,
+                     variant="text", compact=True, height=32, padx=(2, 2))
+        self._mk_btn(row1, "Сравнить каталоги…", self.compare_catalogs,
+                     variant="text", compact=True, height=32, padx=(2, 0))
+
+        row2 = ttk.Frame(bottom, style="TFrame")
+        row2.pack(fill="x")
+        # Сначала правый блок переноса — Tk зарезервирует ему место справа
+        self._mk_btn(row2, "Сортировать все в списке →", self._goto_sort_all,
+                     variant="tonal", compact=True, height=32, side="right", padx=(6, 0))
+        self._mk_btn(row2, "Перенести выделенные →", self._goto_sort_selected,
+                     variant="tonal", compact=True, height=32, side="right", padx=(0, 0))
+        self.btn_select_dups = self._mk_btn(
+            row2, "Выбрать только дубликаты", self.select_duplicate_results,
+            variant="outlined", icon="select_all", compact=True, height=32)
+        self._mk_btn(row2, "Снять выделение", self.clear_results_selection,
+                     variant="text", compact=True, height=32, padx=(2, 0))
+        ttk.Label(row2, text="В группе остаётся один оригинал — самый старый файл",
+                  style="Muted.TLabel").pack(side="left", padx=(10, 0))
+
+        # Верхняя карточка параметров поиска
+        search_card = m3widgets.M3Card(
+            tab, title="Поиск файлов", icon="search", padding=10, theme=self.theme,
+            subtitle="F5 — искать · Enter — открыть · Ctrl+C — копировать путь")
+        self.sort_hint = None
+        search_card.pack(side="top", fill="x", padx=6, pady=(4, 4))
+        sb = search_card.body
+
+        def srow(pady=2):
+            r = ttk.Frame(sb, style="Card.TFrame")
+            r.pack(fill="x", pady=pady)
+            return r
+
+        row = srow(pady=(2, 3))
+        ttk.Label(row, text="Папка поиска:", style="Card.TLabel").pack(side="left")
         self.folder_entry = ttk.Entry(row, textvariable=self.folder_var)
         self.folder_entry.pack(side="left", fill="x", expand=True, padx=6)
-        b = ttk.Button(row, text="Обзор…", width=10, command=self._browse_search_folder)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        ttk.Checkbutton(row, text="Включая подпапки", variable=self.recursive_var).pack(side="left", padx=(10, 0))
+        self._mk_btn(row, "Обзор…", self._browse_search_folder, variant="outlined",
+                     icon="folder_open", compact=True, height=32, padx=(0, 8))
+        ttk.Checkbutton(row, text="Включая подпапки", variable=self.recursive_var,
+                        style="Card.TCheckbutton").pack(side="left")
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=2)
-        ttk.Label(row, text="Имя файла:").pack(side="left")
+        row = srow(pady=3)
+        ttk.Label(row, text="Имя файла:", style="Card.TLabel").pack(side="left")
         self.name_entry = ttk.Entry(row, textvariable=self.name_var)
         self.name_entry.pack(side="left", fill="x", expand=True, padx=6)
         self.name_entry.bind("<Return>", lambda e: self.start_search())
         ttk.Label(row, text="часть имени без учёта регистра; * и ? — маска",
-                  foreground="#666").pack(side="left")
+                  style="CardMuted.TLabel").pack(side="left")
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=2)
-        ttk.Label(row, text="Тип файлов:").pack(side="left")
-        self.type_combo = ttk.Combobox(row, textvariable=self.type_var, values=TYPE_VALUES, width=56)
+        row = srow(pady=3)
+        ttk.Label(row, text="Тип файлов:", style="Card.TLabel").pack(side="left")
+        self.type_combo = ttk.Combobox(row, textvariable=self.type_var,
+                                       values=TYPE_VALUES, width=36)
         self.type_combo.pack(side="left", padx=6)
-        ttk.Label(row, text="Дата:").pack(side="left", padx=(10, 0))
-        ttk.Combobox(row, textvariable=self.field_var, values=FIELD_TITLES, width=16,
+        ttk.Label(row, text="Дата:", style="Card.TLabel").pack(side="left", padx=(8, 0))
+        ttk.Combobox(row, textvariable=self.field_var, values=FIELD_TITLES, width=18,
                      state="readonly").pack(side="left", padx=6)
-        ttk.Label(row, text="(можно ввести свои: «mp3, flac»)", foreground="#666").pack(side="left")
+        ttk.Label(row, text="(можно ввести свои: «mp3, flac»)",
+                  style="CardMuted.TLabel").pack(side="left")
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=2)
-        ttk.Label(row, text="Период:").pack(side="left")
+        # Период слева, кнопки поиска справа в одной строке — больше места таблице
+        row = srow(pady=(4, 2))
+        self.btn_cancel = self._mk_btn(row, "Остановить", self._cancel_search,
+                                       variant="outlined", icon="close", height=34,
+                                       state="disabled", track=False, side="right", padx=(8, 0))
+        self._mk_btn(row, "Вывести весь список", self.show_all_files, variant="tonal",
+                     height=34, side="right", padx=(8, 0))
+        self.btn_search = self._mk_btn(row, "Найти", self.start_search, variant="filled",
+                                       icon="search", height=34, side="right", padx=(8, 0))
+        ttk.Label(row, text="Период:", style="Card.TLabel").pack(side="left")
         period = ttk.Combobox(row, textvariable=self.period_var, values=PERIOD_PRESETS,
-                              width=18, state="readonly")
+                              width=16, state="readonly")
         period.pack(side="left", padx=6)
         period.bind("<<ComboboxSelected>>", self._period_changed)
-        ttk.Label(row, text="с:").pack(side="left", padx=(10, 0))
-        ttk.Entry(row, textvariable=self.date_from_var, width=12).pack(side="left", padx=4)
-        ttk.Label(row, text="по:").pack(side="left")
-        ttk.Entry(row, textvariable=self.date_to_var, width=12).pack(side="left", padx=4)
-        ttk.Label(row, text="ДД.ММ.ГГГГ, пусто = без ограничения", foreground="#666").pack(side="left", padx=8)
+        ttk.Label(row, text="с:", style="Card.TLabel").pack(side="left", padx=(8, 0))
+        ttk.Entry(row, textvariable=self.date_from_var, width=10).pack(side="left", padx=4)
+        ttk.Label(row, text="по:", style="Card.TLabel").pack(side="left")
+        ttk.Entry(row, textvariable=self.date_to_var, width=10).pack(side="left", padx=4)
+        ttk.Label(row, text="ДД.ММ.ГГГГ",
+                  style="CardMuted.TLabel").pack(side="left", padx=(8, 0))
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(6, 4))
-        self.btn_search = ttk.Button(row, text="Найти", command=self.start_search)
-        self.btn_search.pack(side="left")
-        self._action_buttons.append(self.btn_search)
-        b = ttk.Button(row, text="Вывести весь список", command=self.show_all_files)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        self.btn_cancel = ttk.Button(row, text="Остановить", command=self._cancel_search, state="disabled")
-        self.btn_cancel.pack(side="left", padx=6)
-        self.sort_hint = ttk.Label(row, text="F5 — искать · Enter — открыть · Ctrl+C — копировать путь",
-                                   foreground="#666")
-        self.sort_hint.pack(side="right")
+        # Компактная карточка фильтров результатов
+        filter_card = m3widgets.M3Card(tab, title=None, padding=10, theme=self.theme)
+        filter_card.pack(side="top", fill="x", padx=6, pady=(0, 4))
+        filter_box = filter_card.body
 
-        filter_box = ttk.LabelFrame(tab, text="Фильтр в результатах")
-        filter_box.pack(fill="x", padx=6, pady=(0, 2))
-        row = ttk.Frame(filter_box)
-        row.pack(fill="x", padx=8, pady=(4, 2))
-        ttk.Label(row, text="Тип:").pack(side="left")
+        row = ttk.Frame(filter_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 4))
+        self._mk_btn(row, "Показать все", self._reset_result_filters, variant="text",
+                     compact=True, height=30, side="right", padx=(6, 0))
+        ttk.Label(row, text="Фильтры:", style="CardTitleLabel.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Label(row, text="Тип:", style="Card.TLabel").pack(side="left")
         for key, label, _category in core.RESULT_TYPE_FILTERS:
             var = tk.BooleanVar(value=False)
             self.result_type_vars[key] = var
-            ttk.Checkbutton(row, text=label, variable=var,
-                            command=self._apply_result_filters).pack(side="left", padx=(5, 0))
-        b = ttk.Button(row, text="Показать все", command=self._reset_result_filters)
-        b.pack(side="right")
-        self._action_buttons.append(b)
+            ttk.Checkbutton(row, text=label, variable=var, style="Card.TCheckbutton",
+                            command=self._apply_result_filters).pack(side="left", padx=(6, 0))
 
-        row = ttk.Frame(filter_box)
-        row.pack(fill="x", padx=8, pady=(0, 4))
+        row = ttk.Frame(filter_box, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 0))
         ttk.Checkbutton(row, text="Скрывать системные и скрытые",
-                        variable=self.hide_system_var,
+                        variable=self.hide_system_var, style="Card.TCheckbutton",
                         command=self._apply_result_filters).pack(side="left")
-        ttk.Label(row, text="Ключевое слово:").pack(side="left", padx=(16, 4))
+        ttk.Label(row, text="Ключевое слово:", style="Card.TLabel").pack(side="left", padx=(14, 4))
         self.keyword_entry = ttk.Entry(row, textvariable=self.keyword_var)
         self.keyword_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.keyword_entry.bind("<Return>", lambda e: self._apply_result_filters())
         self.only_matches_cb = ttk.Checkbutton(row, text="Только совпадения",
                                                variable=self.only_matches_var,
+                                               style="Card.TCheckbutton",
                                                command=self._apply_result_filters,
                                                state="disabled")
         self.only_matches_cb.pack(side="left")
-        b = ttk.Button(row, text="Очистить", width=9, command=self._clear_keyword)
-        b.pack(side="left", padx=(6, 0))
-        self._action_buttons.append(b)
-        ttk.Label(row, text="имя/путь, совпадения подсвечиваются", foreground="#666").pack(side="left", padx=(8, 0))
+        self._mk_btn(row, "Очистить", self._clear_keyword, variant="outlined",
+                     compact=True, height=30, padx=(6, 0))
         self.keyword_var.trace_add("write", self._on_keyword_changed)
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(2, 0))
-        self.btn_select_dups = ttk.Button(row, text="Выбрать только дубликаты",
-                                          command=self.select_duplicate_results)
-        self.btn_select_dups.pack(side="left")
-        self._action_buttons.append(self.btn_select_dups)
-        b = ttk.Button(row, text="Снять выделение", command=self.clear_results_selection)
-        b.pack(side="left", padx=(6, 0))
-        self._action_buttons.append(b)
-        ttk.Label(row, text="в каждой группе остаётся один оригинал — самый старый; "
-                            "выбор можно изменить вручную",
-                  foreground="#666").pack(side="left", padx=(10, 0))
-        ttk.Checkbutton(row, text="Превью", variable=self.preview_var,
-                        command=self._toggle_preview).pack(side="right")
+        # Центральная зона: карточка результатов слева + внешняя обёртка превью справа
+        body = ttk.Frame(tab, style="TFrame")
+        body.pack(fill="both", expand=True, padx=6, pady=(0, 2))
 
-        body = ttk.Frame(tab)
-        body.pack(fill="both", expand=True, padx=6, pady=2)
-        self.preview_panel = ttk.LabelFrame(body, text="Превью")
+        self.preview_panel = tk.Frame(body, bg=self.theme.c("surface"), width=348,
+                                      highlightthickness=0, bd=0)
+        self._preview_panel_wrap = self.preview_panel
         self.preview_panel.pack(side="right", fill="y", padx=(6, 0))
-        self.preview_panel.configure(width=340)
         self.preview_panel.pack_propagate(False)
         self.preview_panel.grid_propagate(False)
-        self._build_preview_panel(self.preview_panel)
-        wrap = ttk.Frame(body)
-        wrap.pack(side="left", fill="both", expand=True)
-        self.results_wrap = wrap
+        pv_card = m3widgets.M3Card(self.preview_panel, title="Превью", icon="preview",
+                                   padding=10, theme=self.theme)
+        pv_card.pack(fill="both", expand=True)
+        self._build_preview_panel(pv_card.body)
+
+        results_card = m3widgets.M3Card(body, title=None, padding=10, theme=self.theme)
+        results_card.pack(side="left", fill="both", expand=True)
+        self.results_wrap = results_card
+
+        strip = ttk.Frame(results_card.body, style="Card.TFrame")
+        strip.pack(fill="x", pady=(0, 6))
+        ttk.Label(strip, text="Результаты", style="CardTitleLabel.TLabel").pack(side="left")
+        ttk.Label(strip, text="Двойной клик — открыть в проводнике",
+                  style="CardMuted.TLabel").pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(strip, text="Превью", variable=self.preview_var,
+                        command=self._toggle_preview, style="Card.TCheckbutton").pack(side="right")
+
+        table_wrap = ttk.Frame(results_card.body, style="Card.TFrame")
+        table_wrap.pack(fill="both", expand=True)
         columns = [("name", "Имя файла", 300, "w"), ("ext", "Тип", 70, "center"),
                    ("size", "Размер", 90, "e"), ("mtime", "Изменён", 135, "center"),
                    ("ctime", "Создан", 135, "center"), ("folder", "Папка", 420, "w")]
-        self.results = ttk.Treeview(wrap, columns=[c[0] for c in columns], show="headings",
+        self.results = ttk.Treeview(table_wrap, columns=[c[0] for c in columns], show="headings",
                                     selectmode="extended")
         for col, title, width, anchor in columns:
             self.results.heading(col, text=title, command=lambda c=col: self._sort_results(c))
             self.results.column(col, width=width, anchor=anchor, stretch=(col in ("name", "folder")))
-        ys = ttk.Scrollbar(wrap, orient="vertical", command=self.results.yview)
-        xs = ttk.Scrollbar(wrap, orient="horizontal", command=self.results.xview)
+        ys = ttk.Scrollbar(table_wrap, orient="vertical", command=self.results.yview)
+        xs = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.results.xview)
         self.results.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
         self.results.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
-        wrap.rowconfigure(0, weight=1)
-        wrap.columnconfigure(0, weight=1)
-        self.results.tag_configure("odd", background="#f7f7f7")
-        self.results.tag_configure("match", background="#fff2a8", foreground="#4a3a00")
+        table_wrap.rowconfigure(0, weight=1)
+        table_wrap.columnconfigure(0, weight=1)
         self.results.bind("<<TreeviewSelect>>", self._on_results_select)
         self.results.bind("<Double-1>", lambda e: self._open_in_explorer(self._selected_infos()))
         self.results.bind("<Return>", lambda e: self._open_in_explorer(self._selected_infos()))
@@ -431,58 +774,22 @@ class App(tk.Tk):
         self.menu.add_command(label="Удалить в корзину…", command=self.delete_selected_results)
         self.results.bind("<Button-3>", self._show_menu)
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(4, 8))
-        b = ttk.Button(row, text="Открыть в проводнике",
-                       command=lambda: self._open_in_explorer(self._selected_infos()))
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Открыть файл", command=self._open_files)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Копировать путь", command=self._copy_paths)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Экспорт списка…", command=self.export_search_results)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Каталог…", command=self.export_catalog)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Сравнить каталоги…", command=self.compare_catalogs)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        self.btn_show_rows = ttk.Button(row, text="Показать все строки",
-                                        command=self._show_all_rows, state="disabled")
-        self.btn_show_rows.pack(side="left")
-        ttk.Separator(row, orient="vertical").pack(side="left", fill="y", padx=10)
-        b = ttk.Button(row, text="Перенести выделенные →", command=self._goto_sort_selected)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Сортировать все в списке →", command=self._goto_sort_all)
-        b.pack(side="right")
-        self._action_buttons.append(b)
-
-        self.bind("<F5>", lambda e: self.start_search())
-        self.bind("<Escape>", lambda e: self._cancel_search())
-
     def _build_preview_panel(self, parent) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
 
         self.preview_image = ttk.Label(
             parent, text="Выберите файл в таблице,\nчтобы увидеть превью.",
-            anchor="center", justify="center", wraplength=300)
-        self.preview_image.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+            style="Card.TLabel", anchor="center", justify="center", wraplength=292)
+        self.preview_image.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 4))
 
-        self.preview_text_frame = ttk.Frame(parent)
-        self.preview_text_frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        self.preview_text_frame = ttk.Frame(parent, style="Card.TFrame")
+        self.preview_text_frame.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 4))
         self.preview_text_frame.grid_remove()
         self.preview_text = tk.Text(
-            self.preview_text_frame, wrap="word", height=10, width=30,
-            state="disabled", borderwidth=1, relief="solid",
-            background="#ffffff", foreground="#222222",
-            font=tkfont.nametofont("TkFixedFont"))
+            self.preview_text_frame, wrap="word", height=10, width=28,
+            state="disabled", font=tkfont.nametofont("TkFixedFont"))
+        self.theme.style_text(self.preview_text)
         self.preview_text.grid(row=0, column=0, sticky="nsew")
         preview_sb = ttk.Scrollbar(self.preview_text_frame, orient="vertical",
                                    command=self.preview_text.yview)
@@ -493,24 +800,23 @@ class App(tk.Tk):
 
         self.preview_info = ttk.Label(
             parent, text="Фото, PDF, документы, видео и текст",
-            anchor="w", justify="left", wraplength=310, foreground="#444")
-        self.preview_info.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+            style="CardMuted.TLabel", anchor="w", justify="left", wraplength=300)
+        self.preview_info.grid(row=1, column=0, sticky="ew", padx=2, pady=(4, 0))
 
     def _build_dup_preview_panel(self, parent) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
         self.dup_preview_image = ttk.Label(
             parent, text="Выберите дубликат в таблице,\nчтобы увидеть превью.",
-            anchor="center", justify="center", wraplength=300)
-        self.dup_preview_image.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
-        self.dup_preview_text_frame = ttk.Frame(parent)
-        self.dup_preview_text_frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 4))
+            style="Card.TLabel", anchor="center", justify="center", wraplength=292)
+        self.dup_preview_image.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 4))
+        self.dup_preview_text_frame = ttk.Frame(parent, style="Card.TFrame")
+        self.dup_preview_text_frame.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 4))
         self.dup_preview_text_frame.grid_remove()
         self.dup_preview_text = tk.Text(
-            self.dup_preview_text_frame, wrap="word", height=10, width=30,
-            state="disabled", borderwidth=1, relief="solid",
-            background="#ffffff", foreground="#222222",
-            font=tkfont.nametofont("TkFixedFont"))
+            self.dup_preview_text_frame, wrap="word", height=10, width=28,
+            state="disabled", font=tkfont.nametofont("TkFixedFont"))
+        self.theme.style_text(self.dup_preview_text)
         self.dup_preview_text.grid(row=0, column=0, sticky="nsew")
         preview_sb = ttk.Scrollbar(self.dup_preview_text_frame, orient="vertical",
                                    command=self.dup_preview_text.yview)
@@ -520,107 +826,131 @@ class App(tk.Tk):
         self.dup_preview_text_frame.columnconfigure(0, weight=1)
         self.dup_preview_info = ttk.Label(
             parent, text="Фото, PDF, документы, видео и текст",
-            anchor="w", justify="left", wraplength=310, foreground="#444")
-        self.dup_preview_info.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+            style="CardMuted.TLabel", anchor="w", justify="left", wraplength=300)
+        self.dup_preview_info.grid(row=1, column=0, sticky="ew", padx=2, pady=(4, 0))
 
     def _build_duplicates_tab(self) -> None:
         tab = self.tab_dups
 
-        lf = ttk.LabelFrame(tab, text="Где искать дубликаты")
-        lf.pack(fill="x", padx=6, pady=(8, 2))
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(4, 2))
-        ttk.Label(row, text="Папка:").pack(side="left")
+        # Нижний ряд действий с выбранными файлами (всегда виден)
+        bottom = ttk.Frame(tab, style="TFrame")
+        bottom.pack(side="bottom", fill="x", padx=6, pady=(4, 8))
+        self._mk_btn(bottom, "Открыть в проводнике",
+                     lambda: self._open_in_explorer(self._selected_dup_infos()),
+                     variant="outlined", height=34)
+        self._mk_btn(bottom, "Открыть файл", self._open_dup_files,
+                     variant="outlined", height=34)
+        self._mk_btn(bottom, "Копировать путь", self._copy_dup_paths,
+                     variant="outlined", height=34)
+        self._mk_btn(bottom, "Удалить в корзину…", self.delete_selected_duplicates,
+                     variant="danger", icon="delete", height=34, padx=(10, 0))
+        ttk.Label(bottom, text="Удаление — с подтверждением, только локальные диски",
+                  style="Muted.TLabel").pack(side="left", padx=12)
+
+        # Единая верхняя карточка настроек поиска дубликатов (ширина на все длинные подписи)
+        top_card = m3widgets.M3Card(tab, title="Поиск дубликатов", icon="file_copy",
+                                    padding=10, theme=self.theme)
+        top_card.pack(side="top", fill="x", padx=6, pady=(4, 3))
+        db = top_card.body
+
+        row = ttk.Frame(db, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 3))
+        ttk.Label(row, text="Папка:", style="Card.TLabel").pack(side="left")
         self.dup_folder_entry = ttk.Entry(row, textvariable=self.dup_folder_var)
         self.dup_folder_entry.pack(side="left", fill="x", expand=True, padx=6)
-        b = ttk.Button(row, text="Обзор…", width=10, command=self._browse_dup_folder)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Из «Поиска»", width=12, command=self._dup_folder_from_search)
-        b.pack(side="left", padx=(6, 0))
-        self._action_buttons.append(b)
-        ttk.Checkbutton(row, text="Включая подпапки",
-                        variable=self.dup_recursive_var).pack(side="left", padx=(10, 0))
+        self._mk_btn(row, "Обзор…", self._browse_dup_folder, variant="outlined",
+                     compact=True, height=32, padx=(0, 6))
+        self._mk_btn(row, "Из «Поиска»", self._dup_folder_from_search, variant="outlined",
+                     compact=True, height=32, padx=(0, 8))
+        ttk.Checkbutton(row, text="Включая подпапки", variable=self.dup_recursive_var,
+                        style="Card.TCheckbutton").pack(side="left")
 
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(0, 6))
-        ttk.Label(row, text="Тип файлов:").pack(side="left")
+        row = ttk.Frame(db, style="Card.TFrame")
+        row.pack(fill="x", pady=3)
+        ttk.Label(row, text="Тип файлов:", style="Card.TLabel").pack(side="left")
         ttk.Combobox(row, textvariable=self.dup_type_var, values=TYPE_VALUES,
-                     width=44).pack(side="left", padx=6)
+                     width=38).pack(side="left", padx=6)
         ttk.Checkbutton(row, text="Не учитывать пустые файлы",
-                        variable=self.dup_skip_empty_var).pack(side="left", padx=(10, 0))
+                        variable=self.dup_skip_empty_var, style="Card.TCheckbutton").pack(side="left", padx=(8, 0))
         ttk.Label(row, text="Можно выбрать категорию или ввести свои расширения",
-                  foreground="#666").pack(side="left", padx=8)
+                  style="CardMuted.TLabel").pack(side="left", padx=(10, 0))
 
-        lf = ttk.LabelFrame(tab, text="Способ сравнения")
-        lf.pack(fill="x", padx=6, pady=2)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(4, 2))
+        row = ttk.Frame(db, style="Card.TFrame")
+        row.pack(fill="x", pady=3)
         ttk.Radiobutton(row, text="Точный: SHA-256 содержимого (находит копии с другими именами)",
-                        value="hash", variable=self.dup_mode_var).pack(side="left")
+                        value="hash", variable=self.dup_mode_var,
+                        style="Card.TRadiobutton").pack(side="left")
         ttk.Radiobutton(row, text="Быстрый: одинаковое имя + размер (без чтения файлов)",
-                        value="name_size", variable=self.dup_mode_var).pack(side="left", padx=(18, 0))
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(0, 4))
+                        value="name_size", variable=self.dup_mode_var,
+                        style="Card.TRadiobutton").pack(side="left", padx=(22, 0))
+
+        row = ttk.Frame(db, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 2))
         ttk.Checkbutton(row, text="При точном сравнении учитывать только файлы с одинаковым именем",
-                        variable=self.dup_same_name_var).pack(side="left")
+                        variable=self.dup_same_name_var, style="Card.TCheckbutton").pack(side="left")
         ttk.Label(row, text="Точный режим читает файлы и может занять время на больших папках",
-                  foreground="#666").pack(side="left", padx=10)
+                  style="CardMuted.TLabel").pack(side="left", padx=(12, 0))
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(4, 2))
-        self.btn_dup_search = ttk.Button(row, text="Найти дубликаты",
-                                         command=self.start_duplicate_search)
-        self.btn_dup_search.pack(side="left")
-        self._action_buttons.append(self.btn_dup_search)
-        self.btn_dup_cancel = ttk.Button(row, text="Остановить", command=self._cancel_search,
-                                         state="disabled")
-        self.btn_dup_cancel.pack(side="left", padx=6)
-        self.btn_dup_export = ttk.Button(row, text="Экспорт дубликатов…",
-                                         command=self.export_duplicates)
-        self.btn_dup_export.pack(side="left", padx=6)
-        self._action_buttons.append(self.btn_dup_export)
-        self.btn_dup_sort = ttk.Button(row, text="Передать в «Перенос» →",
-                                       command=self._goto_sort_duplicates)
-        self.btn_dup_sort.pack(side="left", padx=6)
-        self._action_buttons.append(self.btn_dup_sort)
-        ttk.Checkbutton(row, text="Превью", variable=self.dup_preview_var,
+        # Полоса команд поиска/экспорта дубликатов
+        cmd_row = ttk.Frame(tab, style="TFrame")
+        cmd_row.pack(side="top", fill="x", padx=6, pady=(1, 3))
+        ttk.Checkbutton(cmd_row, text="Превью", variable=self.dup_preview_var,
                         command=self._toggle_dup_preview).pack(side="right")
+        self.btn_dup_search = self._mk_btn(
+            cmd_row, "Найти дубликаты", self.start_duplicate_search, variant="filled",
+            icon="search", height=34, padx=(0, 8))
+        self.btn_dup_cancel = self._mk_btn(
+            cmd_row, "Остановить", self._cancel_search, variant="outlined", icon="close",
+            height=34, state="disabled", track=False, padx=(0, 8))
+        self.btn_dup_export = self._mk_btn(
+            cmd_row, "Экспорт дубликатов…", self.export_duplicates, variant="outlined",
+            height=34, padx=(0, 8))
+        self.btn_dup_sort = self._mk_btn(
+            cmd_row, "Передать в «Перенос» →", self._goto_sort_duplicates,
+            variant="tonal", height=34, padx=(0, 6))
 
-        lf = ttk.LabelFrame(tab, text="Найденные дубликаты")
-        lf.pack(fill="both", expand=True, padx=6, pady=2)
-        self.dup_summary = ttk.Label(lf, text="Дубликаты ещё не искались", foreground="#444")
-        self.dup_summary.pack(fill="x", padx=8, pady=(4, 0))
-        body = ttk.Frame(lf)
-        body.pack(fill="both", expand=True, padx=8, pady=4)
-        self.dup_preview_panel = ttk.LabelFrame(body, text="Превью")
+        # Список дубликатов + превью
+        dups_body = ttk.Frame(tab, style="TFrame")
+        dups_body.pack(fill="both", expand=True, padx=6, pady=2)
+
+        self.dup_preview_panel = tk.Frame(dups_body, bg=self.theme.c("surface"), width=348,
+                                          highlightthickness=0, bd=0)
+        self._dup_preview_panel_wrap = self.dup_preview_panel
         self.dup_preview_panel.pack(side="right", fill="y", padx=(6, 0))
-        self.dup_preview_panel.configure(width=340)
         self.dup_preview_panel.pack_propagate(False)
         self.dup_preview_panel.grid_propagate(False)
-        self._build_dup_preview_panel(self.dup_preview_panel)
-        wrap = ttk.Frame(body)
-        wrap.pack(side="left", fill="both", expand=True)
-        self.dup_wrap = wrap
+        dpv_card = m3widgets.M3Card(self.dup_preview_panel, title="Превью", icon="preview",
+                                    padding=10, theme=self.theme)
+        dpv_card.pack(fill="both", expand=True)
+        self._build_dup_preview_panel(dpv_card.body)
+
+        dup_card = m3widgets.M3Card(dups_body, title=None, padding=10, theme=self.theme)
+        dup_card.pack(side="left", fill="both", expand=True)
+        self.dup_wrap = dup_card
+        self.dup_summary = ttk.Label(dup_card.body, text="Дубликаты ещё не искались",
+                                     style="CardMuted.TLabel")
+        self.dup_summary.pack(fill="x", pady=(0, 6))
+        table_wrap = ttk.Frame(dup_card.body, style="Card.TFrame")
+        table_wrap.pack(fill="both", expand=True)
+
         columns = [("group", "Группа", 65, "center"), ("copies", "Копий", 55, "center"),
                    ("name", "Имя файла", 260, "w"), ("size", "Размер", 90, "e"),
                    ("mtime", "Изменён", 135, "center"), ("folder", "Папка", 390, "w"),
                    ("hash", "SHA-256", 105, "center")]
-        self.dup_tree = ttk.Treeview(wrap, columns=[c[0] for c in columns], show="headings",
+        self.dup_tree = ttk.Treeview(table_wrap, columns=[c[0] for c in columns], show="headings",
                                      selectmode="extended")
         for col, title, width, anchor in columns:
             self.dup_tree.heading(col, text=title)
             self.dup_tree.column(col, width=width, anchor=anchor,
                                  stretch=(col in ("name", "folder")))
-        ys = ttk.Scrollbar(wrap, orient="vertical", command=self.dup_tree.yview)
-        xs = ttk.Scrollbar(wrap, orient="horizontal", command=self.dup_tree.xview)
+        ys = ttk.Scrollbar(table_wrap, orient="vertical", command=self.dup_tree.yview)
+        xs = ttk.Scrollbar(table_wrap, orient="horizontal", command=self.dup_tree.xview)
         self.dup_tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
         self.dup_tree.grid(row=0, column=0, sticky="nsew")
         ys.grid(row=0, column=1, sticky="ns")
         xs.grid(row=1, column=0, sticky="ew")
-        wrap.rowconfigure(0, weight=1)
-        wrap.columnconfigure(0, weight=1)
-        self.dup_tree.tag_configure("evengroup", background="#f7f7f7")
+        table_wrap.rowconfigure(0, weight=1)
+        table_wrap.columnconfigure(0, weight=1)
         self.dup_tree.bind("<<TreeviewSelect>>", self._on_dup_select)
         self.dup_tree.bind("<Double-1>", lambda e: self._open_in_explorer(self._selected_dup_infos()))
         self.dup_tree.bind("<Return>", lambda e: self._open_in_explorer(self._selected_dup_infos()))
@@ -639,108 +969,139 @@ class App(tk.Tk):
                                   command=self.delete_selected_duplicates)
         self.dup_tree.bind("<Button-3>", self._show_dup_menu)
 
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(2, 8))
-        b = ttk.Button(row, text="Открыть в проводнике",
-                       command=lambda: self._open_in_explorer(self._selected_dup_infos()))
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Открыть файл", command=self._open_dup_files)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Копировать путь", command=self._copy_dup_paths)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Удалить в корзину…", command=self.delete_selected_duplicates)
-        b.pack(side="left", padx=(10, 0))
-        self._action_buttons.append(b)
-        ttk.Label(row, text="Удаление — с подтверждением, только локальные диски",
-                  foreground="#666").pack(side="left", padx=12)
-
     def _build_sort_tab(self) -> None:
         tab = self.tab_sort
 
-        lf = ttk.LabelFrame(tab, text="Что переносим")
-        lf.pack(fill="x", padx=6, pady=(8, 2))
-        self.rb_all = ttk.Radiobutton(lf, text="Все в текущем списке (0)", value="all",
-                                      variable=self.sort_source_var, command=self._on_source_changed)
-        self.rb_all.pack(side="left", padx=(8, 6), pady=4)
-        self.rb_sel = ttk.Radiobutton(lf, text="Только выделенные (0)", value="selection",
-                                      variable=self.sort_source_var, command=self._on_source_changed)
-        self.rb_sel.pack(side="left", padx=6, pady=4)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(0, 4))
-        self.rb_dup_sel = ttk.Radiobutton(row, text="Выбранные дубликаты (0)",
-                                          value="dup_selection", variable=self.sort_source_var,
-                                          command=self._on_source_changed)
-        self.rb_dup_sel.pack(side="left")
-        self.rb_dup_all = ttk.Radiobutton(row, text="Все найденные дубликаты (0)",
-                                          value="dup_all", variable=self.sort_source_var,
-                                          command=self._on_source_changed)
-        self.rb_dup_all.pack(side="left", padx=(18, 0))
+        # Нижний action-bar пакуем первым — кнопки выполнения всегда на экране
+        bottom = ttk.Frame(tab, style="TFrame")
+        bottom.pack(side="bottom", fill="x", padx=6, pady=(4, 8))
+        self._mk_btn(bottom, "Предпросмотр", self.run_preview, variant="tonal",
+                     icon="preview", height=36, padx=(0, 8))
+        self._mk_btn(bottom, "Выполнить", self.run_execute, variant="filled",
+                     icon="drive_file_move", height=36, padx=(0, 8))
+        self.btn_undo = self._mk_btn(bottom, "Отменить последний перенос", self.run_undo,
+                                     variant="outlined", height=36, state="disabled",
+                                     track=False, padx=(0, 8))
+        self.summary_label = ttk.Label(bottom, text="", style="Muted.TLabel")
+        self.summary_label.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
-        lf = ttk.LabelFrame(tab, text="Куда")
-        lf.pack(fill="x", padx=6, pady=2)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(4, 2))
-        ttk.Label(row, text="Папка назначения:").pack(side="left")
+        # Верхняя сетка из двух колонок карточек
+        top = ttk.Frame(tab, style="TFrame")
+        top.pack(side="top", fill="x", padx=6, pady=(4, 2))
+        top.columnconfigure(0, weight=1, uniform="sort_top")
+        top.columnconfigure(1, weight=1, uniform="sort_top")
+
+        left_col = ttk.Frame(top, style="TFrame")
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 3))
+        right_col = ttk.Frame(top, style="TFrame")
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(3, 0))
+
+        src_card = m3widgets.M3Card(left_col, title="Что переносим", icon="select_all",
+                                    padding=10, theme=self.theme)
+        src_card.pack(fill="x", pady=(0, 4))
+        self.rb_all = ttk.Radiobutton(src_card.body, text="Все в текущем списке (0)", value="all",
+                                      variable=self.sort_source_var, style="Card.TRadiobutton",
+                                      command=self._on_source_changed)
+        self.rb_all.pack(anchor="w", pady=1)
+        self.rb_sel = ttk.Radiobutton(src_card.body, text="Только выделенные (0)", value="selection",
+                                      variable=self.sort_source_var, style="Card.TRadiobutton",
+                                      command=self._on_source_changed)
+        self.rb_sel.pack(anchor="w", pady=1)
+        self.rb_dup_sel = ttk.Radiobutton(src_card.body, text="Выбранные дубликаты (0)",
+                                          value="dup_selection", variable=self.sort_source_var,
+                                          style="Card.TRadiobutton",
+                                          command=self._on_source_changed)
+        self.rb_dup_sel.pack(anchor="w", pady=1)
+        self.rb_dup_all = ttk.Radiobutton(src_card.body, text="Все найденные дубликаты (0)",
+                                          value="dup_all", variable=self.sort_source_var,
+                                          style="Card.TRadiobutton",
+                                          command=self._on_source_changed)
+        self.rb_dup_all.pack(anchor="w", pady=1)
+        # Чтобы 4 радиокнопки не растягивали карточку в высоту, упакуем их в 2 колонки сеткой
+        for w in (self.rb_all, self.rb_sel, self.rb_dup_sel, self.rb_dup_all):
+            w.pack_forget()
+        self.rb_all.grid(in_=src_card.body, row=0, column=0, sticky="w", pady=1)
+        self.rb_sel.grid(in_=src_card.body, row=0, column=1, sticky="w", pady=1, padx=(14, 0))
+        self.rb_dup_sel.grid(in_=src_card.body, row=1, column=0, sticky="w", pady=1)
+        self.rb_dup_all.grid(in_=src_card.body, row=1, column=1, sticky="w", pady=1, padx=(14, 0))
+        src_card.body.columnconfigure(0, weight=0)
+        src_card.body.columnconfigure(1, weight=1)
+
+        dest_card = m3widgets.M3Card(left_col, title="Куда", icon="folder_open",
+                                     padding=10, theme=self.theme)
+        dest_card.pack(fill="x")
+        row = ttk.Frame(dest_card.body, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 4))
+        ttk.Label(row, text="Папка:", style="Card.TLabel").pack(side="left")
         self.dest_entry = ttk.Entry(row, textvariable=self.dest_var)
         self.dest_entry.pack(side="left", fill="x", expand=True, padx=6)
-        self.dest_browse_btn = ttk.Button(row, text="Обзор…", width=10, command=self._browse_dest)
-        self.dest_browse_btn.pack(side="left")
-        self._action_buttons.append(self.dest_browse_btn)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(0, 4))
-        ttk.Checkbutton(row, text="Не использовать папку назначения: раскладывать подпапки рядом с исходными файлами («на месте»)",
-                        variable=self.in_place_var, command=self._on_in_place_toggle).pack(side="left")
+        self.dest_browse_btn = self._mk_btn(row, "Обзор…", self._browse_dest,
+                                            variant="outlined", compact=True, height=30, padx=(0, 0))
+        row = ttk.Frame(dest_card.body, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 0))
+        ttk.Checkbutton(row, text="«На месте»: без папки назначения (подпапки рядом с файлами)",
+                        variable=self.in_place_var, command=self._on_in_place_toggle,
+                        style="Card.TCheckbutton").pack(anchor="w")
 
-        lf = ttk.LabelFrame(tab, text="Правило раскладки по подпапкам")
-        lf.pack(fill="x", padx=6, pady=2)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(4, 2))
-        ttk.Label(row, text="Шаблон:").pack(side="left")
+        rule_card = m3widgets.M3Card(right_col, title="Правило раскладки и действие", icon="sort",
+                                     padding=10, theme=self.theme)
+        rule_card.pack(fill="both", expand=True)
+        rb_body = rule_card.body
+
+        row = ttk.Frame(rb_body, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 4))
+        ttk.Label(row, text="Шаблон:", style="Card.TLabel").pack(side="left")
         self.template_entry = ttk.Entry(row, textvariable=self.template_var)
         self.template_entry.pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Label(row, text="Дата для {year}/{month}:").pack(side="left")
-        ttk.Combobox(row, textvariable=self.sort_field_var, values=FIELD_TITLES, width=16,
-                     state="readonly").pack(side="left", padx=(6, 0))
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=2)
-        ttk.Label(row, text="Вставить переменную:").pack(side="left")
-        for var in core.TEMPLATE_VARS:
-            ttk.Button(row, text="{%s}" % var, width=len(var) + 3,
-                       command=lambda v=var: self._insert_var(v)).pack(side="left", padx=1)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=(2, 6))
-        ttk.Label(row, text="Готовые правила:").pack(side="left")
+
+        row = ttk.Frame(rb_body, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 4))
+        ttk.Label(row, text="Дата для {year}/{month}:", style="Card.TLabel").pack(side="left")
+        ttk.Combobox(row, textvariable=self.sort_field_var, values=FIELD_TITLES, width=18,
+                     state="readonly").pack(side="left", padx=(6, 10))
+        ttk.Radiobutton(row, text="Переместить", value="move", variable=self.mode_var,
+                        command=self._invalidate_plan, style="Card.TRadiobutton").pack(side="left")
+        ttk.Radiobutton(row, text="Копировать", value="copy", variable=self.mode_var,
+                        command=self._invalidate_plan, style="Card.TRadiobutton").pack(side="left", padx=(8, 0))
+
+        var_grid = ttk.Frame(rb_body, style="Card.TFrame")
+        var_grid.pack(fill="x", pady=(2, 4))
+        for col_i in range(5):
+            var_grid.columnconfigure(col_i, weight=1, uniform="tpl_vars")
+        for i, var in enumerate(core.TEMPLATE_VARS):
+            b = m3widgets.M3Button(var_grid, text="{%s}" % var,
+                                   command=lambda v=var: self._insert_var(v),
+                                   variant="tonal", compact=True, height=27, theme=self.theme)
+            b.grid(row=i // 5, column=i % 5, sticky="ew", padx=2, pady=2)
+
+        preset_grid = ttk.Frame(rb_body, style="Card.TFrame")
+        preset_grid.pack(fill="x", pady=(0, 4))
+        for col_i in range(3):
+            preset_grid.columnconfigure(col_i, weight=1, uniform="tpl_presets")
         presets = [("По типу", "{ext}"), ("По категории", "{category}"), ("По годам", "{year}\\{month}"),
                    ("По артисту", "{artist}\\{album}"), ("По букве", "{letter}"), ("Очистить", "")]
-        for title, tpl in presets:
-            ttk.Button(row, text=title, command=lambda t=tpl: self._set_template(t)).pack(side="left", padx=2)
-        ttk.Label(row, text="Пример: {category}\\{year}\\{month} → «Музыка\\2025\\03\\трек.mp3»",
-                  foreground="#666").pack(side="left", padx=10)
+        for i, (title, tpl) in enumerate(presets):
+            b = m3widgets.M3Button(preset_grid, text=title,
+                                   command=lambda t=tpl: self._set_template(t),
+                                   variant="outlined", compact=True, height=27, theme=self.theme)
+            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=2, pady=2)
 
-        lf = ttk.LabelFrame(tab, text="Действие")
-        lf.pack(fill="x", padx=6, pady=2)
-        row = ttk.Frame(lf)
-        row.pack(fill="x", padx=8, pady=4)
-        ttk.Radiobutton(row, text="Переместить", value="move", variable=self.mode_var,
-                        command=self._invalidate_plan).pack(side="left")
-        ttk.Radiobutton(row, text="Копировать", value="copy", variable=self.mode_var,
-                        command=self._invalidate_plan).pack(side="left", padx=(8, 20))
-        ttk.Label(row, text="Если файл уже существует:").pack(side="left")
+        row = ttk.Frame(rb_body, style="Card.TFrame")
+        row.pack(fill="x", pady=(2, 0))
+        self._mk_btn(row, "Открыть папку назначения", self._open_dest_folder,
+                     variant="text", compact=True, height=30, side="right", padx=(6, 0))
+        ttk.Label(row, text="Если существует:", style="Card.TLabel").pack(side="left")
         pc = ttk.Combobox(row, textvariable=self.policy_var, values=[t for _, t in core.POLICY_TITLES],
-                          width=28, state="readonly")
+                          width=30, state="readonly")
         pc.pack(side="left", padx=6)
         pc.bind("<<ComboboxSelected>>", self._invalidate_plan)
-        b = ttk.Button(row, text="Открыть папку назначения", command=self._open_dest_folder)
-        b.pack(side="right")
-        self._action_buttons.append(b)
 
-        lf = ttk.LabelFrame(tab, text="Предпросмотр (двойной клик — показать в проводнике)")
-        lf.pack(fill="both", expand=True, padx=6, pady=2)
-        wrap = ttk.Frame(lf)
-        wrap.pack(fill="both", expand=True, padx=8, pady=4)
+        # Карточка предпросмотра плана занимает всё оставшееся место
+        prev_card = m3widgets.M3Card(tab, title="Предпросмотр (двойной клик — показать в проводнике)",
+                                     icon="preview", padding=10, theme=self.theme)
+        prev_card.pack(fill="both", expand=True, padx=6, pady=(2, 2))
+        wrap = ttk.Frame(prev_card.body, style="Card.TFrame")
+        wrap.pack(fill="both", expand=True)
         cols = [("src", "Откуда", 300, "w"), ("name", "Файл", 220, "w"),
                 ("dst", "Куда", 380, "w"), ("note", "Примечание", 160, "w")]
         self.preview = ttk.Treeview(wrap, columns=[c[0] for c in cols], show="headings", selectmode="browse")
@@ -755,24 +1116,7 @@ class App(tk.Tk):
         xs.grid(row=1, column=0, sticky="ew")
         wrap.rowconfigure(0, weight=1)
         wrap.columnconfigure(0, weight=1)
-        self.preview.tag_configure("skip", foreground="#888888")
-        self.preview.tag_configure("same", foreground="#888888")
-        self.preview.tag_configure("rename", foreground="#b06a00")
-        self.preview.tag_configure("overwrite", foreground="#b00000")
         self.preview.bind("<Double-1>", self._on_preview_double)
-
-        row = ttk.Frame(tab)
-        row.pack(fill="x", padx=6, pady=(2, 8))
-        b = ttk.Button(row, text="Предпросмотр", command=self.run_preview)
-        b.pack(side="left")
-        self._action_buttons.append(b)
-        b = ttk.Button(row, text="Выполнить", command=self.run_execute)
-        b.pack(side="left", padx=6)
-        self._action_buttons.append(b)
-        self.btn_undo = ttk.Button(row, text="Отменить последний перенос", command=self.run_undo, state="disabled")
-        self.btn_undo.pack(side="left", padx=6)
-        self.summary_label = ttk.Label(row, text="", foreground="#444")
-        self.summary_label.pack(side="left", padx=10)
 
     # ------------------------------------------------------------------
     # Поиск
@@ -1674,7 +2018,8 @@ class App(tk.Tk):
                 except queue.Empty:
                     break
             try:
-                data = preview.render_preview(info.path, size)
+                matte = getattr(self, "_preview_matte_rgb", (255, 255, 255))
+                data = preview.render_preview(info.path, size, bg_rgb=matte)
                 data["details"] = preview.file_details(info.path)
                 self.q.put(("preview_done", request_id, source, info, count, data))
             except Exception as exc:  # noqa: BLE001

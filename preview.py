@@ -122,13 +122,18 @@ else:  # pragma: no cover - приложение Windows-only
     _ole32 = _shell32 = _gdi32 = None
 
 
-def _bgra_to_ppm(data: bytes, width: int, height: int) -> Optional[bytes]:
-    """Преобразует BGRA-пиксели (сверху вниз) в PPM с белым фоном."""
+def _bgra_to_ppm(data: bytes, width: int, height: int,
+                 bg_rgb: Tuple[int, int, int] = (255, 255, 255)) -> Optional[bytes]:
+    """Преобразует BGRA-пиксели (сверху вниз) в PPM с подложкой ``bg_rgb``."""
     expected = width * height * 4
     if width <= 0 or height <= 0 or len(data) < expected:
         return None
+    try:
+        bg_r, bg_g, bg_b = (max(0, min(255, int(v))) for v in bg_rgb[:3])
+    except Exception:
+        bg_r = bg_g = bg_b = 255
     # У DDB-битмапов альфа может отсутствовать (все нули) — тогда считаем
-    # изображение непрозрачным. Иначе накладываем на белый фон.
+    # изображение непрозрачным. Иначе накладываем на фон bg_rgb.
     use_alpha = any(data[3:expected:4])
     out = bytearray(width * height * 3)
     out_pos = 0
@@ -140,9 +145,9 @@ def _bgra_to_ppm(data: bytes, width: int, height: int) -> Optional[bytes]:
             alpha = data[pos + 3]
             if alpha != 255:
                 inv = 255 - alpha
-                red = (red * alpha + 255 * inv) // 255
-                green = (green * alpha + 255 * inv) // 255
-                blue = (blue * alpha + 255 * inv) // 255
+                red = (red * alpha + bg_r * inv) // 255
+                green = (green * alpha + bg_g * inv) // 255
+                blue = (blue * alpha + bg_b * inv) // 255
         out[out_pos] = red
         out[out_pos + 1] = green
         out[out_pos + 2] = blue
@@ -150,7 +155,7 @@ def _bgra_to_ppm(data: bytes, width: int, height: int) -> Optional[bytes]:
     return b"P6\n%d %d\n255\n" % (width, height) + bytes(out)
 
 
-def _hbitmap_to_ppm(hbitmap) -> Optional[bytes]:
+def _hbitmap_to_ppm(hbitmap, bg_rgb: Tuple[int, int, int] = (255, 255, 255)) -> Optional[bytes]:
     if not _IS_WINDOWS or not hbitmap:
         return None
     bitmap = _BITMAP()
@@ -177,13 +182,14 @@ def _hbitmap_to_ppm(hbitmap) -> Optional[bytes]:
                                  ctypes.byref(info), 0)
         if lines != height:
             return None
-        return _bgra_to_ppm(buffer.raw, width, height)
+        return _bgra_to_ppm(buffer.raw, width, height, bg_rgb=bg_rgb)
     finally:
         _gdi32.DeleteDC(hdc)
 
 
 def shell_thumbnail(path: str, size: Tuple[int, int] = THUMB_SIZE,
-                    icon_only: bool = False) -> Optional[bytes]:
+                    icon_only: bool = False,
+                    bg_rgb: Tuple[int, int, int] = (255, 255, 255)) -> Optional[bytes]:
     """Возвращает PPM-миниатюру файла через оболочку Windows или None."""
     if not _IS_WINDOWS:
         return None
@@ -212,7 +218,7 @@ def shell_thumbnail(path: str, size: Tuple[int, int] = THUMB_SIZE,
                        ctypes.byref(hbitmap))
         if hr < 0 or not hbitmap.value:
             return None
-        return _hbitmap_to_ppm(hbitmap)
+        return _hbitmap_to_ppm(hbitmap, bg_rgb=bg_rgb)
     except Exception:
         return None
     finally:
@@ -364,18 +370,22 @@ def format_details(details: dict) -> list:
     return lines
 
 
-def render_preview(path: str, size: Tuple[int, int] = THUMB_SIZE) -> dict:
-    """Строит превью: {'kind': 'text'|'image'|'icon'|'none', ...}."""
+def render_preview(path: str, size: Tuple[int, int] = THUMB_SIZE,
+                   bg_rgb: Tuple[int, int, int] = (255, 255, 255)) -> dict:
+    """Строит превью: {'kind': 'text'|'image'|'icon'|'none', ...}.
+
+    ``bg_rgb`` — цвет подложки при альфа-матировании миниатюр (по умолчанию белый).
+    """
     ext = os.path.splitext(path)[1].lower()
     if ext in TEXT_EXTENSIONS:
         text = _read_text(path)
         if text is not None:
             return {"kind": "text", "text": text}
-    thumbnail = shell_thumbnail(path, size, icon_only=False)
+    thumbnail = shell_thumbnail(path, size, icon_only=False, bg_rgb=bg_rgb)
     if thumbnail is not None:
         return {"kind": "image", "ppm": thumbnail}
     icon_side = max(64, min(160, int(size[0]) - 24))
-    icon = shell_thumbnail(path, (icon_side, icon_side), icon_only=True)
+    icon = shell_thumbnail(path, (icon_side, icon_side), icon_only=True, bg_rgb=bg_rgb)
     if icon is not None:
         return {"kind": "icon", "ppm": icon}
     return {"kind": "none", "text": "Превью для этого файла недоступно."}

@@ -1,12 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_submodules
 
+# Шрифты Roboto, сабсеты Material Symbols Rounded, иконка/логотипы и JSON-скины
+# вшиваются внутрь onefile EXE и распаковываются в sys._MEIPASS/m3skin/...
+m3skin_datas = [
+    ('m3skin/assets', 'm3skin/assets'),
+    ('m3skin/skins', 'm3skin/skins'),
+]
 
 a = Analysis(
     ['app.py'],
-    pathex=[],
+    pathex=['.'],
     binaries=[],
-    datas=[],
-    hiddenimports=[],
+    datas=m3skin_datas,
+    hiddenimports=collect_submodules('m3skin') + [
+        'PIL',
+        'PIL.Image',
+        'PIL.ImageTk',
+        'PIL.ImageDraw',
+        'PIL.ImageFont',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -23,6 +36,7 @@ exe = EXE(
     a.datas,
     [],
     name='FileHunter',
+    icon='m3skin/assets/app.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
