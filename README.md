@@ -1,11 +1,22 @@
 # FileHunter
 
-**Версия 1.1.3** · [История изменений](CHANGELOG.md) · [Скачать](../../releases/latest)
+**Версия 1.2.0** · [История изменений](CHANGELOG.md) · [Скачать](../../releases/latest)
 
 Простая утилита для Windows: **поиск файлов по имени, типу и дате**, показ полного
 пути, **фильтрация и подсветка результатов**, **предпросмотр файлов**,
 **избранное FileHunter**, **поиск дубликатов** и **автоматическая раскладка
 файлов по папкам** (например, музыка или проекты FL Studio).
+
+![Светлая тема — Тихий Material You](design/previews/app_search_image_light.png)
+
+<details>
+<summary>Смотреть тёмную тему и вкладки «Дубликаты» / «Перенос»</summary>
+
+![Тёмная тема](design/previews/app_search_image_dark.png)
+![Вкладка «Дубликаты»](design/previews/app_duplicates_light.png)
+![Вкладка «Перенос и сортировка»](design/previews/app_sort_light.png)
+
+</details>
 
 ## Скачивание
 
@@ -202,7 +213,7 @@ python tools/test_ui_theme.py  # сквозной тест тем, скинов 
 
 ## Версия и релизы
 
-Текущая версия — **1.1.3**. Что изменилось по версиям — в [CHANGELOG.md](CHANGELOG.md),
+Текущая версия — **1.2.0**. Что изменилось по версиям — в [CHANGELOG.md](CHANGELOG.md),
 готовые файлы — в разделе [Releases](../../releases/latest).
 
 ## Безопасность
