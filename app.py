@@ -32,7 +32,7 @@ from m3skin import widgets as m3widgets
 from m3skin.tokens import load_default_skin, load_skin
 from m3skin.ttk_theme import hex_to_rgb
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_TITLE = "FileHunter %s — поиск и сортировка файлов" % APP_VERSION
 
 _BUILTIN_SKIN_TITLES = {"quiet_m3": "Серо-голубой", "quiet_m3_sage": "Шалфей"}
